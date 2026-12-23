@@ -936,3 +936,5 @@ dialog{padding:22px}
 [data-action="record"] { touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
 
 .voiceSetup{margin-top:22px;border-top:1px solid #dedff1;padding-top:14px}.voiceSetup h3{margin:0}.reading{flex-basis:100%;text-align:left;background:#f2efff;color:#2d2356;border-radius:14px;padding:14px;line-height:1.55;font-size:17px}#controls{flex-wrap:wrap}
+
+#loginForm{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}#loginForm label{width:100%;display:grid;gap:5px;font-weight:600}#loginForm input{min-width:0;width:100%;font-size:16px;padding:12px}.syncLabel,#loginMessage{color:#5238b8;font-weight:600}

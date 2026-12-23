@@ -367,9 +367,8 @@ function controls() {
   icons();
 }
 const rooms = { studio: "Studio", everyday: "Everyday", crowded: "Crowded" };
-const voiceKey =
-  "cadence.speaker.v1." +
-  encodeURIComponent(typeof profile === "string" ? profile : "Mac");
+const voiceKey = () =>
+  "cadence.speaker.v1." + (account?"uid:"+account.uid:encodeURIComponent(profile));
 let micMode = Object.hasOwn(rooms, localStorage.cadenceRoom)
     ? localStorage.cadenceRoom
     : localStorage.cadenceRoom === "quiet"
@@ -377,9 +376,9 @@ let micMode = Object.hasOwn(rooms, localStorage.cadenceRoom)
       : "everyday",
   micChoice = localStorage.cadenceMic || "",
   enrolling = false;
-const voicePrint = () => JSON.parse(localStorage.getItem(voiceKey) || "null");
+const voicePrint = () => JSON.parse(localStorage.getItem(voiceKey()) || "null");
 const activePrint = () =>
-  localStorage.getItem(voiceKey + ".off") ? null : voicePrint();
+  localStorage.getItem(voiceKey() + ".off") ? null : voicePrint();
 const reading =
   "Every morning, I walk down the street to a small coffee shop near the river. Today, the sky was clear and a cool breeze came through the trees. I ordered a cup of tea, found a quiet table by the window, and called my friend to plan our weekend trip.";
 function preprocess(front) {
@@ -525,8 +524,8 @@ async function record() {
         signature: enrolling ? null : activePrint(),
       });
       if (enrolling) {
-        localStorage.setItem(voiceKey, JSON.stringify(processed.signature));
-        localStorage.removeItem(voiceKey + ".off");
+        localStorage.setItem(voiceKey(), JSON.stringify(processed.signature));
+        localStorage.removeItem(voiceKey() + ".off");
         notice("Voice Profile saved on this device.");
         return;
       }
@@ -1034,9 +1033,9 @@ function progress() {
       .map(
         ([id, date, t, s]) =>
           '<div class="row">' +
-          btn("audio:" + id, icon("play"), "pill", "Replay recording") +
+          (book[id]?.syncedOnly?icon("cloud"):btn("audio:" + id, icon("play"), "pill", "Replay recording")) +
           "<div>" +
-          btn("past:" + id, esc(t), "bare") +
+          (book[id]?.syncedOnly?esc(t)+" · Synced":btn("past:" + id, esc(t), "bare")) +
           "<small>" +
           new Date(date * 1000).toLocaleString() +
           "</small></div><strong>" +
@@ -1071,10 +1070,10 @@ document.addEventListener("click", async (e) => {
     if (a === "eraseVoice") {
       if (!confirm("Delete the voice signature for this local profile?"))
         return;
-      localStorage.removeItem(voiceKey);
-      localStorage.removeItem(voiceKey + ".off");
-    } else if (activePrint()) localStorage.setItem(voiceKey + ".off", "1");
-    else localStorage.removeItem(voiceKey + ".off");
+      localStorage.removeItem(voiceKey());
+      localStorage.removeItem(voiceKey() + ".off");
+    } else if (activePrint()) localStorage.setItem(voiceKey() + ".off", "1");
+    else localStorage.removeItem(voiceKey() + ".off");
     controls();
     return micSettings();
   }
@@ -1254,7 +1253,7 @@ document.addEventListener("click", async (e) => {
   }
   if (a === "delete")
     popup(
-      "<h2>Delete this attempt?</h2><p>This removes the recording and its score from your local history.</p>" +
+      "<h2>Delete this attempt?</h2><p>This removes the attempt from this profile and its synced history.</p>" +
         btn("confirm:" + n, "Delete recording", "primary red"),
     );
   if (a === "confirm") {
@@ -1267,7 +1266,7 @@ document.addEventListener("click", async (e) => {
   }
   if (a === "about")
     popup(
-      "<h2>Local profile</h2><p>Your recordings, bookmarks and results stay in this browser. You can opt in to syncing best lesson scores in Profiles. Delete individual recordings in Progress.</p><h3>How scoring works</h3><p>A speech model identifies sounds in your recording. Sound match compares recognized sounds with the prompt. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
+      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works</h3><p>A speech model identifies sounds in your recording. Sound match compares recognized sounds with the prompt. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
     );
   if (a === "custom") {
     popup(
@@ -1319,6 +1318,6 @@ window.onpagehide = cleanup;
 sync().then(() => {
   if (prefs.position) [lesson, index, list] = prefs.position;
   else list = course[0].items;
-  cloudSync().catch(() => {});
+  cloudSync();
   render();
 });

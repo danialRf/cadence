@@ -1,0 +1,1 @@
+const firebaseConfig={"apiKey":"AIzaSyCy0TiGAUpIxY-n87TEmkqaqizp7adMWVs","appId":"1:947406574982:web:dc089dbabb28f553cf0807","projectId":"cadence-danialrf-7429","authDomain":"cadence-danialrf-7429.firebaseapp.com"};

@@ -1,7 +1,7 @@
-const version = "cadence-shell-8";
+const version = "cadence-shell-accounts-1";
 const files = [
   "/",
-  "/app.js",
+  "/app.js","/cloud.js","/config.js","/sync.js",
   "/voices.bin",
   "/course.js",
   "/icons.js",

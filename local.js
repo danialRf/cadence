@@ -1,4 +1,4 @@
-const profile = localStorage.cadenceProfile || "Guest";
+let profile=localStorage.cadenceProfile||"Guest",ownerKey=profile,pending={};
 let ready = false,
   hasModel = false,
   worker,
@@ -23,18 +23,22 @@ async function disk(store, method, id, value) {
       s = tx.objectStore(store),
       r =
         method === "put"
-          ? s.put(value, [profile, id])
-          : s[method]([profile, id]);
+          ? s.put(value, [ownerKey, id])
+          : s[method]([ownerKey, id]);
     tx.oncomplete = () => ok(r.result);
     tx.onabort = () => no(tx.error);
   });
 }
 function persist() {
-  return disk("progress", "put", 0, { book, devicePrefs, remote });
+  return disk("progress", "put", 0, { book, devicePrefs, remote, pending });
 }
 const initLocal = (async () => {
+  account=await current;
+  if(account){profile=account.email;ownerKey=["uid",account.uid]}
+  Cloud.onAuthStateChanged(auth,u=>{if(u?.uid!==account?.uid)location.reload()})
   const state = await disk("progress", "get", 0);
-  if (state) ({ book, devicePrefs, remote } = state);
+  if (state) ({ book, devicePrefs, remote, pending } = state);
+  pending??={};
   dictionary = await (await fetch("./dict.json")).json();
 })();
 const cached = (async () => {
@@ -137,9 +141,10 @@ async function localApi(path, data) {
     case "/result":
       return book[id];
     case "/delete":
+      if(account&&book[data]&&courseKeys.has(book[data].prompt))pending[data]=null;
       delete book[data];
       await disk("audio", "delete", Number(data));
-      return persist();
+      await persist();cloudSync();return;
     case "/assess": {
       const { clean, ...value } = await analyze({
         x: data,
@@ -147,16 +152,15 @@ async function localApi(path, data) {
         mode: u.searchParams.get("front"),
       });
       if (value.unclear) return { ...value, temporary: clean };
-      const key = Date.now();
+      const key = Date.now()*1000+Math.floor(Math.random()*1000);
       await disk("audio", "put", key, clean);
       book[key] = {
         ...value,
         id: key,
         prompt: t,
-        date: Math.floor(key / 1000),
+        date: Math.floor(Date.now() / 1000),
       };
-      await persist();
-      cloudSync().catch(() => {});
+      queueScore(book[key]);await persist();cloudSync();
       return book[key];
     }
   }
@@ -229,15 +233,15 @@ const courseKeys = new Map(
 function localBest(t) {
   return Math.max(-1, ...attempts(t).map((r) => r[3]));
 }
-async function cloudSync(){return;}
+
 async function profiles() {
   const names = JSON.parse(localStorage.cadenceNames || '["Guest"]');
   popup(
-    "<h2>" +
+    accountPanel() + (account?"": "<h2>" +
       esc(profile) +
       '</h2><p>Lessons, recordings and history stay in this browser. Profiles share this device and have no password. Clearing site data removes local progress.</p><div class="chips">' +
       names.map((p, i) => btn("switch:" + i, esc(p), "pill")).join("") +
-      '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>' +
+      '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>') +
       "<hr><h3>Offline setup</h3><p>Install from your browser menu using Add to Home Screen. Open the installed app and install the bundled speech model. Lessons include two Kokoro AI voices. Custom prompts use a local US English system voice. " +
       (localVoice()
         ? "Voice available."
@@ -250,7 +254,7 @@ async function profiles() {
       ) +
       '<p id="syncstate" role="status"></p>',
   );
-  $("#newuser").onsubmit = (e) => {
+  wireAccount();if(!account)$("#newuser").onsubmit = (e) => {
     e.preventDefault();
     const n = $("#newuser input").value.trim();
     if (!n || names.includes(n)) return;
@@ -260,6 +264,7 @@ async function profiles() {
   };
   modal.onclick = async (e) => {
     const action = e.target.closest("button")?.dataset.action || "";
+    if(["logout","resetPassword","retrySync"].includes(action))return accountAction(action);
     if (action.startsWith("switch:")) {
       localStorage.cadenceProfile = names[+action.split(":")[1]];
       location.reload();
