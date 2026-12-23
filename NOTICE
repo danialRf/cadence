@@ -1,0 +1,18 @@
+English phoneme recogniser for pronunciation scoring (int8 ONNX)
+
+This is a modified version of nrshoudi/speech_ocean_wav2vec_mdd
+(https://huggingface.co/nrshoudi/speech_ocean_wav2vec_mdd, commit
+8b4e2c140f773d6dec403d8db1d2b3ca67203c3c), licensed under the Apache License,
+Version 2.0, which was itself fine-tuned from facebook/wav2vec2-large-xlsr-53
+(Apache License, Version 2.0).
+
+Changes made: the model was exported from PyTorch to ONNX (opset 17) and its
+weights were quantised to 8-bit integers with ONNX Runtime's dynamic
+quantisation. The weights were not retrained. See convert.py for the exact steps.
+
+American English lesson speech generated locally with Kokoro-82M v1.0, voices af_heart and am_michael, from hexgrad/Kokoro-82M (Apache 2.0), ONNX version by onnx-community. Pronunciation lexicon from Misaki. Spoken instructions written for Cadence.
+
+Local speech detection uses Silero VAD (https://github.com/snakers4/silero-vad), MIT, see vad-license.txt.
+Speech enhancement uses GTCRN by Rong Xiaobin (https://github.com/Xiaobin-Rong/gtcrn), MIT, see gtcrn-license.txt. ONNX model from k2-fsa/sherpa-onnx speech-enhancement-models.
+Spectral transforms use fft.js by Fedor Indutny, see fft-license.txt.
+Speaker embeddings use WeSpeaker VoxCeleb ResNet34, Apache 2.0 (LICENSE). https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34 . Model split into speaker-aa and speaker-ab without changing weights.

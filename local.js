@@ -1,0 +1,289 @@
+const profile = localStorage.cadenceProfile || "Guest";
+let ready = false,
+  hasModel = false,
+  worker,
+  task,
+  book = {},
+  devicePrefs = {},
+  remote = {},
+  dictionary;
+const db = new Promise((resolve, reject) => {
+  const op = indexedDB.open("cadence-local-v1", 1);
+  op.onupgradeneeded = () => {
+    op.result.createObjectStore("progress");
+    op.result.createObjectStore("audio");
+  };
+  op.onsuccess = () => resolve(op.result);
+  op.onerror = () => reject(op.error);
+});
+async function disk(store, method, id, value) {
+  let d = await db;
+  return new Promise((ok, no) => {
+    let tx = d.transaction(store, method === "get" ? "readonly" : "readwrite"),
+      s = tx.objectStore(store),
+      r =
+        method === "put"
+          ? s.put(value, [profile, id])
+          : s[method]([profile, id]);
+    tx.oncomplete = () => ok(r.result);
+    tx.onabort = () => no(tx.error);
+  });
+}
+function persist() {
+  return disk("progress", "put", 0, { book, devicePrefs, remote });
+}
+const initLocal = (async () => {
+  const state = await disk("progress", "get", 0);
+  if (state) ({ book, devicePrefs, remote } = state);
+  dictionary = await (await fetch("./dict.json")).json();
+})();
+const cached = (async () => {
+  try {
+    await navigator.serviceWorker.register("./sw.js");
+    await navigator.serviceWorker.ready;
+    ready = true;
+    hasModel = !!(await (
+      await caches.open("cadence-chunks-v2")
+    ).match("/weights-v1"));
+    updateInstall();
+  } catch {
+    updateInstall("Offline storage unavailable");
+  }
+})();
+function updateInstall(msg) {
+  const el = document.querySelector("#install");
+  if (!el) return;
+  if (!msg && document.querySelector("#controls") && !stream && !busy)
+    controls();
+  el.disabled = !!task;
+  el.setAttribute("aria-busy", String(!!task));
+  const n = msg?.match(/(\d+)%/);
+  el.style.setProperty("--progress", n ? n[1] + "%" : "0%");
+  el.textContent =
+    msg ||
+    (hasModel && ready
+      ? "Offline ready · Profiles"
+      : hasModel
+        ? "Saving lessons…"
+        : "Install local speech model");
+}
+function analyze(payload) {
+  if (task) return Promise.reject(Error("Speech engine busy"));
+  return new Promise((resolve, reject) => {
+    worker ??= new Worker("./brain.mjs", { type: "module" });
+    task = true;
+    worker.onerror = () => {
+      task = false;
+      worker.terminate();
+      worker = null;
+      updateInstall();
+      reject(Error("Speech engine failed to start. Try closing other apps."));
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.status) return updateInstall(data.status);
+      task = false;
+      if (data.error) {
+        updateInstall();
+        return reject(Error(data.error));
+      }
+      hasModel = true;
+      updateInstall();
+      resolve(data.value);
+    };
+    worker.postMessage(payload);
+  });
+}
+function lookup(t) {
+  const ws = t.toLowerCase().match(/[a-z]+(?:'[a-z]+)*/g) || [];
+  if (!/^[a-zA-Z ',.?!-]{1,120}$/.test(t) || !ws.length || ws.length > 12)
+    throw Error("Use 1–12 English words and spell out numbers.");
+  return ws.map((w) => {
+    if (!Object.hasOwn(dictionary, w))
+      throw Error("Unknown word “" + w + "”. Try another spelling.");
+    return [
+      w,
+      "the a to and was are for your our can with either often family different every camera orange again because tomorrow"
+        .split(" ")
+        .includes(w)
+        ? dictionary[w]
+        : dictionary[w].slice(0, 1),
+    ];
+  });
+}
+async function localApi(path, data) {
+  await initLocal;
+  const u = new URL(path, location.href),
+    t = u.searchParams.get("text"),
+    id = Number(u.searchParams.get("id"));
+  switch (u.pathname) {
+    case "/state": {
+      let stats = {},
+        history = Object.values(book)
+          .sort((a, b) => b.id - a.id)
+          .map((a) => [a.id, a.date, a.prompt, a.score]);
+      for (let [k] of history.slice(0, 200))
+        for (let a of book[k].detail)
+          if (a.phone) {
+            const r = (stats[a.phone] ??= []);
+            if (r.length < 20) r.push(Number(a.phone === a.heard));
+          }
+      return { history, stats, prefs: devicePrefs };
+    }
+    case "/prefs":
+      Object.assign(devicePrefs, JSON.parse(data));
+      return persist();
+    case "/lookup":
+      return lookup(t).map(([w, s]) => [w, s[0]]);
+    case "/result":
+      return book[id];
+    case "/delete":
+      delete book[data];
+      await disk("audio", "delete", Number(data));
+      return persist();
+    case "/assess": {
+      const { clean, ...value } = await analyze({
+        x: data,
+        options: lookup(t),
+        mode: u.searchParams.get("front"),
+      });
+      if (value.unclear) return { ...value, temporary: clean };
+      const key = Date.now();
+      await disk("audio", "put", key, clean);
+      book[key] = {
+        ...value,
+        id: key,
+        prompt: t,
+        date: Math.floor(key / 1000),
+      };
+      await persist();
+      cloudSync().catch(() => {});
+      return book[key];
+    }
+  }
+}
+function localVoice() {
+  return (
+    window.speechSynthesis
+      ?.getVoices()
+      .find(
+        (v) =>
+          v.localService &&
+          /^en[-_]US/i.test(v.lang) &&
+          /samantha|daniel|alex/i.test(v.name),
+      ) ||
+    window.speechSynthesis
+      ?.getVoices()
+      .find((v) => v.localService && /^en[-_]US/i.test(v.lang))
+  );
+}
+window.speechSynthesis?.getVoices();
+let source, player;
+async function playback(src, rate, el) {
+  if (src.startsWith("/voice")) {
+    const t = new URL(src, location.href).searchParams.get("text");
+    if (Object.hasOwn(bank, t)) return clip(t, rate, el);
+  }
+  const same = el.classList.contains("playing");
+  stop();
+  if (same) return;
+  el.classList.add("playing");
+  const finish = () => el.classList.remove("playing");
+  if (src.startsWith("/voice")) {
+    const v = localVoice();
+    if (!v) {
+      finish();
+      return notice(
+        "Install an offline English (US) system voice in your device settings, then reopen Cadence.",
+      );
+    }
+    const u = new SpeechSynthesisUtterance(
+      new URL(src, location.href).searchParams.get("text"),
+    );
+    u.voice = v;
+    u.lang = v.lang;
+    u.rate = rate * 0.92;
+    u.onend = finish;
+    u.onerror = finish;
+    speechSynthesis.speak(u);
+    return;
+  }
+  player ??= new AudioContext();
+  await player.resume();
+  const a = await disk("audio", "get", Number(src.split("=")[1]));
+  if (!a) {
+    finish();
+    return notice("Recording is unavailable on this device.");
+  }
+  if (!el.classList.contains("playing")) return;
+  let buf = player.createBuffer(1, a.length, 16000);
+  buf.copyToChannel(a, 0);
+  source = player.createBufferSource();
+  source.buffer = buf;
+  source.connect(player.destination);
+  source.onended = finish;
+  source.start();
+}
+const courseKeys = new Map(
+  course.flatMap((l, i) => l.items.map((t, j) => [t, i + "-" + j])),
+);
+function localBest(t) {
+  return Math.max(-1, ...attempts(t).map((r) => r[3]));
+}
+async function cloudSync(){return;}
+async function profiles() {
+  const names = JSON.parse(localStorage.cadenceNames || '["Guest"]');
+  popup(
+    "<h2>" +
+      esc(profile) +
+      '</h2><p>Lessons, recordings and history stay in this browser. Profiles share this device and have no password. Clearing site data removes local progress.</p><div class="chips">' +
+      names.map((p, i) => btn("switch:" + i, esc(p), "pill")).join("") +
+      '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>' +
+      "<hr><h3>Offline setup</h3><p>Install from your browser menu using Add to Home Screen. Open the installed app and install the bundled speech model. Lessons include two Kokoro AI voices. Custom prompts use a local US English system voice. " +
+      (localVoice()
+        ? "Voice available."
+        : "No compatible local voice detected.") +
+      "</p>" +
+      btn(
+        "download",
+        hasModel ? "Check speech engine" : "Download · 317 MB",
+        "outline",
+      ) +
+      '<p id="syncstate" role="status"></p>',
+  );
+  $("#newuser").onsubmit = (e) => {
+    e.preventDefault();
+    const n = $("#newuser input").value.trim();
+    if (!n || names.includes(n)) return;
+    localStorage.cadenceNames = JSON.stringify([...names, n]);
+    localStorage.cadenceProfile = n;
+    location.reload();
+  };
+  modal.onclick = async (e) => {
+    const action = e.target.closest("button")?.dataset.action || "";
+    if (action.startsWith("switch:")) {
+      localStorage.cadenceProfile = names[+action.split(":")[1]];
+      location.reload();
+    }
+    if (action === "download") {
+      modal.close();
+      await installPack();
+    }
+  };
+}
+async function installPack() {
+  if (task) return;
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const downloading = analyze({});
+    updateInstall("Preparing download…");
+    if ($("#controls") && !hasModel) controls();
+    await downloading;
+    notice(
+      ready
+        ? "Speech engine ready offline."
+        : "Engine installed. Waiting for the lesson cache.",
+    );
+  } catch (e) {
+    notice(e.message);
+  }
+}
