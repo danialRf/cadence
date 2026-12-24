@@ -90,7 +90,7 @@ function updateInstall(msg) {
   el.textContent =
     msg ||
     (hasModel && ready
-      ? "Offline ready · Profiles · v4"
+      ? "Offline ready · Profiles · v5"
       : hasModel
         ? "Saving lessons…"
         : "Install local speech model");
@@ -183,13 +183,33 @@ function lookup(t) {
   return ws.map((w) => {
     if (!Object.hasOwn(dictionary, w))
       throw Error("Unknown word “" + w + "”. Try another spelling.");
-    return [
-      w,
-      "the a to and was are for your our can with either often family different every camera orange again because tomorrow"
+    const phrase = ws.join(" ");
+    if (
+      (w === "live" &&
+        [
+          "they live together near the lake",
+          "the kids live near the river",
+        ].includes(phrase)) ||
+      (w === "close" && phrase === "close your eyes")
+    )
+      return [w, [dictionary[w][1]]];
+    const variants =
+      "the a to and was are for your our can with either often family different every camera orange again because tomorrow on has yours them him just"
         .split(" ")
         .includes(w)
         ? dictionary[w]
-        : dictionary[w].slice(0, 1),
+        : dictionary[w].slice(0, 1);
+    const weak = {
+      at: ["AH0", "T"],
+      you: ["Y", "AH0"],
+      of: ["AH0", "V"],
+      him: ["AH0", "M"],
+    };
+    return [
+      w,
+      ws.length > 1 && Object.hasOwn(weak, w)
+        ? [...variants, weak[w]]
+        : variants,
     ];
   });
 }
@@ -233,7 +253,8 @@ async function localApi(path, data) {
         options: lookup(t),
         mode: u.searchParams.get("front"),
       });
-      if (value.unclear || value.provisional) return { ...value, temporary: clean };
+      if (value.unclear || value.provisional)
+        return { ...value, temporary: clean };
       const key = Date.now() * 1000 + Math.floor(Math.random() * 1000);
       stage("Saving this attempt…", false);
       await disk("audio", "put", key, clean);

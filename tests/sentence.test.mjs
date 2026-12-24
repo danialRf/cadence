@@ -49,3 +49,24 @@ test("strong repeated contrast can still be flagged", () => {
   sentence(words, d, structuredClone(d));
   assert.equal(d[1].uncertain, false);
 });
+test("guide conflicts suppress corrections without inventing matches", () => {
+  const d = take();
+  d[8].heard = "EH";
+  const result = sentence(
+    words,
+    d,
+    structuredClone(d),
+    new Set(["later:1:EY:EH"]),
+  );
+  assert.equal(result.matches, 10);
+  assert.equal(d[8].heard, "EH");
+  assert.ok(d[8].guideConflict && d[8].uncertain);
+  assert.equal(result.score, 91);
+});
+test("an isolated intrusion preserves partial feedback without saving", () => {
+  const d = take();
+  d.splice(4, 0, { phone: "", heard: "AH", confidence: 0.91 });
+  const r = sentence(words, d);
+  assert.ok(r.provisional && !r.unclear);
+  assert.equal(r.score, null);
+});

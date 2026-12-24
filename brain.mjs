@@ -5,7 +5,7 @@ import * as ort from "./ort.wasm.min.mjs";
 ort.env.wasm.numThreads = 1;
 const key = "/weights-v1",
   size = 317184449;
-let session, labels;
+let session, labels, conflicts;
 async function init(cachedOnly) {
   if (session) return;
   const cache = await caches.open("cadence-chunks-v2"),
@@ -62,6 +62,7 @@ async function init(cachedOnly) {
   }
   postMessage({ status: "Starting local speech engine…" });
   const vocab = await (await fetch("./vocab.json")).json();
+  conflicts = new Set(await (await fetch("./guide-confusions.json")).json());
   labels = Array(127).fill("");
   for (let [k, i] of Object.entries(vocab))
     if (i >= 1 && i <= 122 && i !== 4 && i !== 5)
@@ -389,7 +390,7 @@ async function assess(x, options, mode) {
       const other = (await decode(padded, -1440)).filter((a) => !a.secondary);
       second = link(words, details(align(target, other)[1], other));
     }
-    assessment = sentence(words, detail, second);
+    assessment = sentence(words, detail, second, conflicts);
   }
   const unstable = detail.filter(
     (a) =>

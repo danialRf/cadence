@@ -33,7 +33,7 @@ export function link(words, detail) {
   return detail;
 }
 
-export function sentence(words, detail, second) {
+export function sentence(words, detail, second, conflicts = new Set()) {
   const alt = second?.filter((a) => a.phone);
   const phones = detail.filter((a) => a.phone);
   for (const [i, a] of phones.entries()) {
@@ -47,6 +47,21 @@ export function sentence(words, detail, second) {
         Math.min(a.confidence, b.confidence) < 0.85 ||
         Math.max(a.support || 0, b.support || 0) > 0.05;
   }
+  // Guide conflicts only suppress unreliable corrections. Never change what
+  // was decoded or give credit for a mismatch.
+  let index = 0;
+  for (const [word, seq] of words) {
+    for (let j = 0; j < seq.length; j++) {
+      const a = phones[index++];
+      if (
+        a.heard !== a.phone &&
+        conflicts.has([word, j, a.phone, a.heard].join(":"))
+      ) {
+        a.guideConflict = true;
+        a.uncertain = true;
+      }
+    }
+  }
   const observations = phones.filter((a) => !a.linked);
   const verified = observations.filter((a) => !a.uncertain);
   const matched = verified.filter((a) => a.phone === a.heard);
@@ -58,10 +73,12 @@ export function sentence(words, detail, second) {
     if (!part.some((a) => !a.linked && a.heard === a.phone && !a.uncertain))
       missing.push(w);
   }
+  const extras = detail.filter((a) => !a.phone);
+  extras.forEach((a) => (a.uncertain = true));
   const insufficient =
     missing.length ||
-    detail.length !== phones.length ||
-    verified.length < 0.8 * observations.length ||
+    extras.length > 1 ||
+    verified.length < 0.65 * observations.length ||
     matched.length < 0.6 * observations.length ||
     phones.slice(0, 2).every((a) => !a.heard) ||
     phones.slice(-2).every((a) => !a.heard);
@@ -79,7 +96,11 @@ export function sentence(words, detail, second) {
     (100 * (matched.length + observations.length - verified.length)) /
       observations.length,
   );
-  const provisional = !insufficient && minimum < 85 && maximum >= 85;
+  const provisional =
+    !insufficient &&
+    (extras.length > 0 ||
+      verified.length < 0.8 * observations.length ||
+      (minimum < 85 && maximum >= 85));
   return {
     provisional,
     unclear: !!insufficient,
