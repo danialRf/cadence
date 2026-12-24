@@ -1,4 +1,6 @@
-let profile=localStorage.cadenceProfile||"Guest",ownerKey=profile,pending={};
+let profile = localStorage.cadenceProfile || "Guest",
+  ownerKey = profile,
+  pending = {};
 let ready = false,
   hasModel = false,
   worker,
@@ -25,20 +27,41 @@ async function disk(store, method, id, value) {
         method === "put"
           ? s.put(value, [ownerKey, id])
           : s[method]([ownerKey, id]);
-    tx.oncomplete = () => ok(r.result);
-    tx.onabort = () => no(tx.error);
+    const timeout = setTimeout(() => {
+      try {
+        tx.abort();
+      } catch {}
+      no(
+        Error(
+          "Local storage is not responding. Close other Cadence tabs and retry.",
+        ),
+      );
+    }, 12000);
+    tx.oncomplete = () => {
+      clearTimeout(timeout);
+      ok(r.result);
+    };
+    tx.onabort = () => {
+      clearTimeout(timeout);
+      no(tx.error || Error("Local storage unavailable."));
+    };
   });
 }
 function persist() {
   return disk("progress", "put", 0, { book, devicePrefs, remote, pending });
 }
 const initLocal = (async () => {
-  account=await current;
-  if(account){profile=account.email;ownerKey=["uid",account.uid]}
-  Cloud.onAuthStateChanged(auth,u=>{if(u?.uid!==account?.uid)location.reload()})
+  account = await current;
+  if (account) {
+    profile = account.email;
+    ownerKey = ["uid", account.uid];
+  }
+  Cloud.onAuthStateChanged(auth, (u) => {
+    if (u?.uid !== account?.uid) location.reload();
+  });
   const state = await disk("progress", "get", 0);
   if (state) ({ book, devicePrefs, remote, pending } = state);
-  pending??={};
+  pending ??= {};
   dictionary = await (await fetch("./dict.json")).json();
 })();
 const cached = (async () => {
@@ -50,6 +73,7 @@ const cached = (async () => {
       await caches.open("cadence-chunks-v2")
     ).match("/weights-v1"));
     updateInstall();
+    if (hasModel) prepareModel();
   } catch {
     updateInstall("Offline storage unavailable");
   }
@@ -71,30 +95,85 @@ function updateInstall(msg) {
         ? "Saving lessons…"
         : "Install local speech model");
 }
-function analyze(payload) {
+let warming, cancelAnalysis;
+function prepareModel() {
+  if (!hasModel || task || warming || worker) return;
+  warming = runJob({ warm: true })
+    .catch((e) => e)
+    .finally(() => {
+      warming = null;
+    });
+}
+async function analyze(payload) {
+  if (warming) {
+    stage("Starting speech engine…");
+    const issue = await warming;
+    if (issue instanceof Error) throw issue;
+  }
+  if (payload.front) stage("Checking microphone audio…");
+  return runJob(payload);
+}
+function runJob(payload) {
   if (task) return Promise.reject(Error("Speech engine busy"));
   return new Promise((resolve, reject) => {
-    worker ??= new Worker("./brain.mjs", { type: "module" });
+    const w = (worker ??= new Worker("./brain.mjs", { type: "module" }));
     task = true;
-    worker.onerror = () => {
+    let timer,
+      finished = false;
+    const install = !payload.front && !payload.x && !payload.warm;
+    function finish(error, value, reset = false) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
       task = false;
-      worker.terminate();
-      worker = null;
-      updateInstall();
-      reject(Error("Speech engine failed to start. Try closing other apps."));
-    };
-    worker.onmessage = ({ data }) => {
-      if (data.status) return updateInstall(data.status);
-      task = false;
-      if (data.error) {
-        updateInstall();
-        return reject(Error(data.error));
+      cancelAnalysis = null;
+      w.onmessage = w.onerror = w.onmessageerror = null;
+      if (reset) {
+        w.terminate();
+        worker = null;
       }
-      hasModel = true;
+      if (!error && !payload.front) hasModel = true;
       updateInstall();
-      resolve(data.value);
+      if (error) reject(Error(error));
+      else resolve(value);
+    }
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () =>
+          finish(
+            install
+              ? "Download stalled. Check your connection and retry."
+              : "The speech engine stopped responding. Retry this recording.",
+            null,
+            true,
+          ),
+        install ? 90000 : payload.front?.enroll ? 60000 : 30000,
+      );
+    }
+    cancelAnalysis = () =>
+      finish("Analysis stopped. Your take is available below.", null, true);
+    w.onerror = w.onmessageerror = () =>
+      finish("The speech engine stopped. Retry this recording.", null, true);
+    w.onmessage = ({ data }) => {
+      if (data.status) {
+        arm();
+        stage(data.status);
+        updateInstall(data.status);
+        return;
+      }
+      if (data.error) {
+        if (data.error.includes("Storage was cleared")) hasModel = false;
+        return finish(data.error, null, !!payload.warm || !!data.fatal);
+      }
+      finish(null, data.value);
     };
-    worker.postMessage(payload);
+    arm();
+    try {
+      w.postMessage(payload);
+    } catch (e) {
+      finish(e.message, null, true);
+    }
   });
 }
 function lookup(t) {
@@ -141,10 +220,13 @@ async function localApi(path, data) {
     case "/result":
       return book[id];
     case "/delete":
-      if(account&&book[data]&&courseKeys.has(book[data].prompt))pending[data]=null;
+      if (account && book[data] && courseKeys.has(book[data].prompt))
+        pending[data] = null;
       delete book[data];
       await disk("audio", "delete", Number(data));
-      await persist();cloudSync();return;
+      await persist();
+      cloudSync();
+      return;
     case "/assess": {
       const { clean, ...value } = await analyze({
         x: data,
@@ -152,7 +234,8 @@ async function localApi(path, data) {
         mode: u.searchParams.get("front"),
       });
       if (value.unclear) return { ...value, temporary: clean };
-      const key = Date.now()*1000+Math.floor(Math.random()*1000);
+      const key = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+      stage("Saving this attempt…", false);
       await disk("audio", "put", key, clean);
       book[key] = {
         ...value,
@@ -160,7 +243,9 @@ async function localApi(path, data) {
         prompt: t,
         date: Math.floor(Date.now() / 1000),
       };
-      queueScore(book[key]);await persist();cloudSync();
+      queueScore(book[key]);
+      await persist();
+      cloudSync();
       return book[key];
     }
   }
@@ -237,11 +322,14 @@ function localBest(t) {
 async function profiles() {
   const names = JSON.parse(localStorage.cadenceNames || '["Guest"]');
   popup(
-    accountPanel() + (account?"": "<h2>" +
-      esc(profile) +
-      '</h2><p>Lessons, recordings and history stay in this browser. Profiles share this device and have no password. Clearing site data removes local progress.</p><div class="chips">' +
-      names.map((p, i) => btn("switch:" + i, esc(p), "pill")).join("") +
-      '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>') +
+    accountPanel() +
+      (account
+        ? ""
+        : "<h2>" +
+          esc(profile) +
+          '</h2><p>Lessons, recordings and history stay in this browser. Profiles share this device and have no password. Clearing site data removes local progress.</p><div class="chips">' +
+          names.map((p, i) => btn("switch:" + i, esc(p), "pill")).join("") +
+          '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>') +
       "<hr><h3>Offline setup</h3><p>Install from your browser menu using Add to Home Screen. Open the installed app and install the bundled speech model. Lessons include two Kokoro AI voices. Custom prompts use a local US English system voice. " +
       (localVoice()
         ? "Voice available."
@@ -254,17 +342,20 @@ async function profiles() {
       ) +
       '<p id="syncstate" role="status"></p>',
   );
-  wireAccount();if(!account)$("#newuser").onsubmit = (e) => {
-    e.preventDefault();
-    const n = $("#newuser input").value.trim();
-    if (!n || names.includes(n)) return;
-    localStorage.cadenceNames = JSON.stringify([...names, n]);
-    localStorage.cadenceProfile = n;
-    location.reload();
-  };
+  wireAccount();
+  if (!account)
+    $("#newuser").onsubmit = (e) => {
+      e.preventDefault();
+      const n = $("#newuser input").value.trim();
+      if (!n || names.includes(n)) return;
+      localStorage.cadenceNames = JSON.stringify([...names, n]);
+      localStorage.cadenceProfile = n;
+      location.reload();
+    };
   modal.onclick = async (e) => {
     const action = e.target.closest("button")?.dataset.action || "";
-    if(["logout","resetPassword","retrySync"].includes(action))return accountAction(action);
+    if (["logout", "resetPassword", "retrySync"].includes(action))
+      return accountAction(action);
     if (action.startsWith("switch:")) {
       localStorage.cadenceProfile = names[+action.split(":")[1]];
       location.reload();

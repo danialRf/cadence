@@ -5,19 +5,26 @@ ort.env.wasm.numThreads = 1;
 const key = "/weights-v1",
   size = 317184449;
 let session, labels;
-async function init() {
+async function init(cachedOnly) {
   if (session) return;
   const cache = await caches.open("cadence-chunks-v2"),
     chunk = 4 * 1024 * 1024;
   let r = await cache.match(key),
     bytes;
   if (!r) {
-    bytes=new Uint8Array(size); let n=0;
-    for(let i=0;i<size;i+=16000000){
-      const response=await fetch('./weights-'+i,{cache:"no-store"});
-      if(!response.ok)throw Error('Missing local model part. Check your installation.');
-      const block=new Uint8Array(await response.arrayBuffer());bytes.set(block,i);n+=block.length;
-      postMessage({status:'Loading model · '+Math.floor(100*n/size)+'%'});
+    if (cachedOnly) throw Error("Storage was cleared. Download again.");
+    bytes = new Uint8Array(size);
+    let n = 0;
+    for (let i = 0; i < size; i += 16000000) {
+      const response = await fetch("./weights-" + i, { cache: "no-store" });
+      if (!response.ok)
+        throw Error("Missing local model part. Check your installation.");
+      const block = new Uint8Array(await response.arrayBuffer());
+      bytes.set(block, i);
+      n += block.length;
+      postMessage({
+        status: "Loading model · " + Math.floor((100 * n) / size) + "%",
+      });
     }
     postMessage({ status: "Verifying download…" });
     if (
@@ -39,6 +46,11 @@ async function init() {
   } else {
     bytes = new Uint8Array(size);
     for (let i = 0; i < size; i += chunk) {
+      if (i % (chunk * 20) === 0)
+        postMessage({
+          status:
+            "Loading offline model · " + Math.round((i / size) * 100) + "%",
+        });
       const part = await cache.match(key + "-" + i);
       if (!part) {
         await cache.delete(key);
@@ -249,12 +261,14 @@ async function decode(x, start = 0) {
 async function assess(x, options, mode) {
   const { audio, noisy } = await isolate(x, ort, options.length === 1, mode);
   x = audio;
+  postMessage({ status: "Recognizing speech…" });
   let heard = await decode(audio);
   const short = options.length === 1;
   if (short && audio.length < 40000) {
     // Require corroboration for ambiguous insertions and substitutions.
     const padded = new Float32Array(audio.length + 3200);
     padded.set(audio, 1280);
+    postMessage({ status: "Checking individual sounds…" });
     const second = await decode(padded, -1280);
     const [, pairs] = align(
       heard.map((a) => a.heard),
@@ -344,11 +358,14 @@ async function assess(x, options, mode) {
 self.onmessage = async ({ data }) => {
   try {
     if (data.front) return postMessage({ value: await prepare(data.front) });
-    await init();
+    await init(data.warm || data.x);
     postMessage({
       value: data.x ? await assess(data.x, data.options, data.mode) : true,
     });
   } catch (e) {
-    postMessage({ error: e.message });
+    postMessage({
+      error: e.message || String(e),
+      fatal: !session && !data.front,
+    });
   }
 };

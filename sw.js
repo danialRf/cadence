@@ -1,7 +1,10 @@
-const version = "cadence-shell-accounts-1";
+const version = "cadence-shell-recognition-2";
 const files = [
   "/",
-  "/app.js","/cloud.js","/config.js","/sync.js",
+  "/app.js",
+  "/cloud.js",
+  "/config.js",
+  "/sync.js",
   "/voices.bin",
   "/course.js",
   "/icons.js",
@@ -25,11 +28,13 @@ const files = [
   "/icon192.png",
   "/icon512.png",
   "/manifest.webmanifest",
-].map(f=>new URL("."+f,self.registration.scope).pathname);
+].map((f) => new URL("." + f, self.registration.scope).pathname);
 self.oninstall = (e) =>
   e.waitUntil(
     (async () => {
-      await (await caches.open(version)).addAll(files);
+      await (
+        await caches.open(version)
+      ).addAll(files.map((path) => new Request(path, { cache: "reload" })));
       await self.skipWaiting();
     })(),
   );

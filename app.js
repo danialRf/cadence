@@ -299,6 +299,12 @@ function draw(p = 0) {
   });
 }
 const play = playback;
+function stage(message, allowCancel = true) {
+  const label = $("#analysisStage");
+  if (label) label.textContent = message;
+  const button = $('[data-action="cancelAnalysis"]');
+  if (button) button.hidden = !allowCancel;
+}
 function controls() {
   const bar = $("#install");
   if (!hasModel && !stream && !busy && !result) {
@@ -318,9 +324,10 @@ function controls() {
   }
 
   $("#controls").innerHTML = busy
-    ? enrolling
-      ? "<p>Building Voice Profile…</p>"
-      : "<p>Analyzing sounds…</p>"
+    ? '<p id="analysisStage" role="status">' +
+      (enrolling ? "Building Voice Profile…" : "Preparing recording…") +
+      "</p>" +
+      btn("cancelAnalysis", "Stop analysis", "bare")
     : stream
       ? btn(
           "record",
@@ -340,6 +347,11 @@ function controls() {
               "outline",
             ) + (result.original ? btn("raw", "Original", "bare") : "")
           : "<small>Hold to record or tap to start and stop</small>");
+  if (!busy && !stream && result?.retryAudio)
+    $("#controls").insertAdjacentHTML(
+      "beforeend",
+      btn("retryTake", "Retry this recording", "outline"),
+    );
   if (!busy && !stream)
     $("#controls").insertAdjacentHTML(
       "beforeend",
@@ -368,7 +380,8 @@ function controls() {
 }
 const rooms = { studio: "Studio", everyday: "Everyday", crowded: "Crowded" };
 const voiceKey = () =>
-  "cadence.speaker.v1." + (account?"uid:"+account.uid:encodeURIComponent(profile));
+  "cadence.speaker.v1." +
+  (account ? "uid:" + account.uid : encodeURIComponent(profile));
 let micMode = Object.hasOwn(rooms, localStorage.cadenceRoom)
     ? localStorage.cadenceRoom
     : localStorage.cadenceRoom === "quiet"
@@ -437,9 +450,52 @@ async function resample(a, rate) {
   node.buffer = buffer;
   node.connect(offline.destination);
   node.start();
-  return (await offline.startRendering()).getChannelData(0).slice();
+  let timer;
+  try {
+    return (
+      await Promise.race([
+        offline.startRendering(),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(Error("Audio conversion stalled")),
+            4000,
+          );
+        }),
+      ])
+    )
+      .getChannelData(0)
+      .slice();
+  } catch {
+    // Windowed sinc fallback when the browser's offline renderer is suspended.
+    const out = new Float32Array(Math.ceil((a.length * 16000) / rate)),
+      cut = Math.min(1, 15000 / rate);
+    for (let i = 0; i < out.length; i++) {
+      const t = (i * rate) / 16000;
+      let sum = 0,
+        total = 0;
+      for (
+        let j = Math.max(0, Math.ceil(t - 24));
+        j <= Math.min(a.length - 1, t + 24);
+        j++
+      ) {
+        const d = t - j,
+          v = Math.PI * d * cut,
+          w =
+            (v ? Math.sin(v) / v : 1) *
+            (0.5 + 0.5 * Math.cos((Math.PI * d) / 24));
+        total += w;
+        sum += a[j] * w;
+      }
+      out[i] = sum / total;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }
-let press,
+let captureSource,
+  firstFrameTimer,
+  press,
   opening = false,
   ending = false,
   pendingStop = false;
@@ -476,6 +532,61 @@ function releaseMic(e) {
 document.addEventListener("pointerup", releaseMic);
 document.addEventListener("pointercancel", releaseMic);
 document.addEventListener("lostpointercapture", releaseMic);
+async function scoreTake(audio, rate) {
+  let samples, processed;
+  result = null;
+  busy = true;
+  controls();
+  try {
+    if (audio.length < rate * 0.12)
+      throw Error("Wait for Speak now before speaking.");
+    samples = await resample(
+      audio.slice(0, rate * (enrolling ? 25 : 15)),
+      rate,
+    );
+    processed = await preprocess({
+      x: samples,
+      mode: micMode,
+      enroll: enrolling,
+      signature: enrolling ? null : activePrint(),
+    });
+    if (enrolling) {
+      localStorage.setItem(voiceKey(), JSON.stringify(processed.signature));
+      localStorage.removeItem(voiceKey() + ".off");
+      notice("Voice Profile saved on this device.");
+      return;
+    }
+    stage("Recognizing speech…");
+    result = await api(
+      url("assess") + "&front=" + (processed.filtered ? "filtered" : "raw"),
+      processed.input,
+    );
+    result = {
+      ...result,
+      temporary: processed.replay,
+      original: processed.filtered ? samples : null,
+      quality: [result.quality, processed.check].filter(Boolean).join(" · "),
+    };
+    stage("Updating progress…", false);
+    await sync();
+    focusPhone = "";
+  } catch (error) {
+    if (samples && !result && !enrolling)
+      result = {
+        unclear: true,
+        detail: [],
+        temporary: processed?.replay || samples,
+        original: processed?.filtered ? samples : null,
+        retryAudio: samples,
+        reason: error.message,
+      };
+    notice(error.message);
+  } finally {
+    enrolling = false;
+    busy = false;
+    render();
+  }
+}
 async function record() {
   if (!hasModel) {
     await installPack();
@@ -488,15 +599,16 @@ async function record() {
     $("#meter").textContent = "Finishing…";
     // Collect input still in transit from the device and flush the last partial block.
     await new Promise((resolve) => setTimeout(resolve, 200));
-    await new Promise((resolve) => {
-      const timeout = setTimeout(resolve, 150);
-      processor.port.addEventListener("message", function flushed(e) {
-        if (e.data !== null) return;
-        clearTimeout(timeout);
-        resolve();
+    if (processor.port)
+      await new Promise((resolve) => {
+        const timeout = setTimeout(resolve, 150);
+        processor.port.addEventListener("message", function flushed(e) {
+          if (e.data !== null) return;
+          clearTimeout(timeout);
+          resolve();
+        });
+        processor.port.postMessage("flush");
       });
-      processor.port.postMessage("flush");
-    });
     ending = false;
     const rate = ctx.sampleRate;
     const audio = new Float32Array(chunks.reduce((n, a) => n + a.length, 0));
@@ -508,55 +620,7 @@ async function record() {
     chunks = [];
     cleanup();
     controls();
-    let samples, processed;
-    result = null;
-    try {
-      if (audio.length < rate * 0.12)
-        throw Error("Mic just opened. Wait for Speak now before speaking.");
-      samples = await resample(
-        audio.slice(0, rate * (enrolling ? 25 : 15)),
-        rate,
-      );
-      processed = await preprocess({
-        x: samples,
-        mode: micMode,
-        enroll: enrolling,
-        signature: enrolling ? null : activePrint(),
-      });
-      if (enrolling) {
-        localStorage.setItem(voiceKey(), JSON.stringify(processed.signature));
-        localStorage.removeItem(voiceKey() + ".off");
-        notice("Voice Profile saved on this device.");
-        return;
-      }
-      result = await api(
-        url("assess") + "&front=" + (processed.filtered ? "filtered" : "raw"),
-        processed.input,
-      );
-      result = {
-        ...result,
-        temporary: processed.replay,
-        original: processed.filtered ? samples : null,
-        quality: [result.quality, processed.check].filter(Boolean).join(" · "),
-      };
-      await sync();
-      focusPhone = "";
-    } catch (error) {
-      if (samples && !result && !enrolling)
-        result = {
-          unclear: true,
-          detail: [],
-          temporary: processed?.replay || samples,
-          original: processed?.filtered ? samples : null,
-          reason: error.message,
-        };
-      notice(error.message);
-    } finally {
-      enrolling = false;
-      busy = false;
-      render();
-    }
-    return;
+    return scoreTake(audio, rate);
   }
   busy = opening = true;
   pendingStop = false;
@@ -591,11 +655,12 @@ async function record() {
     chunks = [];
     $("canvas").style.display = "block";
     processor = new AudioWorkletNode(ctx, "capture");
-    ctx.createMediaStreamSource(stream).connect(processor);
+    captureSource = ctx.createMediaStreamSource(stream);
+    captureSource.connect(processor);
     processor.connect(ctx.destination);
-    processor.port.onmessage = (e) => {
-      if (!stream || e.target !== processor.port) return;
-      const a = e.data;
+    const original = processor;
+    const receive = (a) => {
+      if (!stream) return;
       if (!a?.length) return;
       chunks.push(a);
       if (ending) return;
@@ -621,18 +686,62 @@ async function record() {
           " seconds left";
       if (seconds >= (enrolling ? 25 : 15)) record();
     };
+    original.port.onmessage = (e) => {
+      if (processor === original) receive(e.data);
+    };
+    // Some browsers start a live stream but never deliver worklet frames.
+    // Reconnect that same source without another permission prompt.
+    function fallback() {
+      if (processor !== original || ending || chunks.length) return;
+      try {
+        const bridge = ctx.createScriptProcessor(1024, 1, 1);
+        captureSource.disconnect();
+        original.disconnect();
+        processor = bridge;
+        bridge.onaudioprocess = (e) => {
+          if (processor === bridge)
+            receive(e.inputBuffer.getChannelData(0).slice());
+        };
+        captureSource.connect(bridge);
+        bridge.connect(ctx.destination);
+      } catch {
+        noInput();
+        return;
+      }
+      clearTimeout(firstFrameTimer);
+      firstFrameTimer = setTimeout(noInput, 3500);
+    }
+    function noInput() {
+      if (!stream || chunks.length || ending) return;
+      enrolling = false;
+      cleanup();
+      controls();
+      notice(
+        "The selected mic sent no audio. Choose another input under Microphone.",
+      );
+    }
+    original.onprocessorerror = fallback;
+    firstFrameTimer = setTimeout(fallback, 850);
+    seconds = 0;
     wave = Array(97).fill(0);
   } catch (e) {
     enrolling = false;
     cleanup();
-    if (e.name === "OverconstrainedError") {
+    if (
+      e.name === "OverconstrainedError" ||
+      (micChoice && e.name === "NotFoundError")
+    ) {
       micChoice = "";
       localStorage.removeItem("cadenceMic");
       notice("Microphone disconnected. Try again with the system default.");
       return;
     }
     notice(
-      "Microphone unavailable. Allow microphone access in browser and macOS settings, then try again.",
+      e.name === "NotAllowedError"
+        ? "Allow microphone access in your browser and system settings."
+        : "Microphone could not start (" +
+            e.name +
+            "). Check the selected input and try again.",
     );
   } finally {
     opening = busy = false;
@@ -641,6 +750,9 @@ async function record() {
   }
 }
 function cleanup() {
+  clearTimeout(firstFrameTimer);
+  captureSource?.disconnect();
+  captureSource = null;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   processor?.disconnect();
@@ -667,7 +779,9 @@ function feedback() {
     $("#feedback").innerHTML =
       '<div class="retryCue"><b>Unclear take · No score saved</b><p>' +
       esc(msg) +
-      "</p>Play back your voice. Pause briefly before speaking and keep the microphone close.</div>";
+      (result.retryAudio
+        ? "</p>Replay your take or retry it without recording again.</div>"
+        : "</p>Play back your voice. Pause briefly before speaking and keep the microphone close.</div>");
     return;
   }
   const d = result.detail;
@@ -1033,9 +1147,13 @@ function progress() {
       .map(
         ([id, date, t, s]) =>
           '<div class="row">' +
-          (book[id]?.syncedOnly?icon("cloud"):btn("audio:" + id, icon("play"), "pill", "Replay recording")) +
+          (book[id]?.syncedOnly
+            ? icon("cloud")
+            : btn("audio:" + id, icon("play"), "pill", "Replay recording")) +
           "<div>" +
-          (book[id]?.syncedOnly?esc(t)+" · Synced":btn("past:" + id, esc(t), "bare")) +
+          (book[id]?.syncedOnly
+            ? esc(t) + " · Synced"
+            : btn("past:" + id, esc(t), "bare")) +
           "<small>" +
           new Date(date * 1000).toLocaleString() +
           "</small></div><strong>" +
@@ -1058,6 +1176,15 @@ document.addEventListener("click", async (e) => {
   if (!el) return;
   const [a, b, c] = el.dataset.action.split(":"),
     n = Number(b);
+  if (a === "record" && e.detail > 0 && (stream || busy)) return;
+  if (a === "cancelAnalysis") {
+    cancelAnalysis?.();
+    return;
+  }
+  if (!busy && !stream && a === "retryTake" && result?.retryAudio) {
+    stop();
+    return scoreTake(result.retryAudio, 16000);
+  }
   if (busy || (stream && a !== "record")) {
     notice(stream ? "Stop recording first." : "Please wait…");
     return;
