@@ -536,6 +536,11 @@ aside.card {
   border-radius: 9px;
   padding: 9px 14px;
 }
+.unrated {
+  color: #51556b;
+  background: #eceef5;
+  border: 1px dashed #9399ae;
+}
 .good {
   color: #087558;
   background: #e0f7ef;

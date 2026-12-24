@@ -146,7 +146,9 @@ export async function isolate(raw, ort, short, prepared) {
     to = Math.min(last + 4, l.length - 1);
   while (from < first && l[from] < gate) from++;
   while (to > last && l[to] < gate) to--;
-  const start = Math.max(0, from * 512 - 1280),
+  // A quiet onset may precede the VAD trigger. Preserve more of the raw
+  // sentence before the first detected vowel, including weak consonants.
+  const start = Math.max(0, from * 512 - (short ? 1280 : 3840)),
     end = Math.min(x.length, (to + 1) * 512 + 1600);
   let audio = filtered.slice(start, end);
   if (audio.length < 2800)

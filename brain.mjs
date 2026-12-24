@@ -1,3 +1,4 @@
+import { link, sentence } from "./sentence.mjs";
 import { prepare } from "./voice.mjs";
 import { isolate } from "./speech.mjs";
 import * as ort from "./ort.wasm.min.mjs";
@@ -134,7 +135,10 @@ function prosody(x, words, detail) {
       ref: [],
       tone: "Try a longer voiced phrase.",
       rhythm: "Try a sentence with at least three clear vowel sounds.",
-      stress: "Try a word with multiple clear syllables.",
+      stress:
+        words.length > 1
+          ? "Not enough clear syllables to compare stress."
+          : "Try a word with multiple clear syllables.",
     };
   if (pitch.length < 6) return p;
   const start = pitch[0][0],
@@ -166,6 +170,7 @@ function prosody(x, words, detail) {
       count++;
       if (s.endsWith("1")) goal = count;
       if (
+        a.uncertain ||
         a.time == null ||
         a.confidence < 0.3 ||
         !/^A[AEHOWY]$|^E[HRY]$|^I[HY]$|^O[WY]$|^U[HW]$/.test(a.heard)
@@ -269,9 +274,20 @@ async function decode(x, start = 0) {
         prev !== h &&
         !(heard.at(-1)?.heard === h && time - heard.at(-1).time < 0.075)
       )
-        heard.push({ heard: h, time, confidence: v / total });
-      else
-        heard.at(-1).confidence = Math.max(heard.at(-1).confidence, v / total);
+        heard.push({
+          heard: h,
+          time,
+          confidence: v / total,
+          posterior: sums,
+          total,
+        });
+      else if (v / total > heard.at(-1).confidence)
+        Object.assign(heard.at(-1), {
+          confidence: v / total,
+          time,
+          posterior: sums,
+          total,
+        });
     }
     prev = h;
   }
@@ -340,11 +356,41 @@ async function assess(x, options, mode) {
         path = p;
       }
     }
-  const detail = path.map(([i, j]) => ({
-    index: i,
-    phone: target[i] || "",
-    ...(heard[j] || { heard: "", time: null, confidence: null }),
-  }));
+  function details(path, decoded) {
+    return path.map(([i, j]) => {
+      const { posterior, total, ...observed } = decoded[j] || {
+        heard: "",
+        time: null,
+        confidence: null,
+      };
+      return {
+        index: i,
+        phone: target[i] || "",
+        ...observed,
+        support: posterior ? (posterior[target[i]] || 0) / total : 0,
+      };
+    });
+  }
+  const detail = details(path, heard);
+  let assessment;
+  if (!short) {
+    link(words, detail);
+    let second;
+    if (
+      audio.length <= 96000 &&
+      !detail.some((a) => !a.phone) &&
+      detail.some(
+        (a) => a.phone !== a.heard && a.confidence >= 0.85 && a.support <= 0.05,
+      )
+    ) {
+      postMessage({ status: "Checking connected speech…" });
+      const padded = new Float32Array(audio.length + 3840);
+      padded.set(audio, 1440);
+      const other = (await decode(padded, -1440)).filter((a) => !a.secondary);
+      second = link(words, details(align(target, other)[1], other));
+    }
+    assessment = sentence(words, detail, second);
+  }
   const unstable = detail.filter(
     (a) =>
       a.uncertain ||
@@ -390,6 +436,7 @@ async function assess(x, options, mode) {
         : "Speech isolated",
     clean: audio,
     score: unclear ? null : Math.round(100 * (1 - cost / path.length)),
+    ...assessment,
     prosody: prosody(x, words, detail),
   };
 }

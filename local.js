@@ -90,7 +90,7 @@ function updateInstall(msg) {
   el.textContent =
     msg ||
     (hasModel && ready
-      ? "Offline ready · Profiles"
+      ? "Offline ready · Profiles · v4"
       : hasModel
         ? "Saving lessons…"
         : "Install local speech model");
@@ -206,7 +206,7 @@ async function localApi(path, data) {
           .map((a) => [a.id, a.date, a.prompt, a.score]);
       for (let [k] of history.slice(0, 200))
         for (let a of book[k].detail)
-          if (a.phone) {
+          if (a.phone && !a.uncertain && !a.linked) {
             const r = (stats[a.phone] ??= []);
             if (r.length < 20) r.push(Number(a.phone === a.heard));
           }
@@ -233,7 +233,7 @@ async function localApi(path, data) {
         options: lookup(t),
         mode: u.searchParams.get("front"),
       });
-      if (value.unclear) return { ...value, temporary: clean };
+      if (value.unclear || value.provisional) return { ...value, temporary: clean };
       const key = Date.now() * 1000 + Math.floor(Math.random() * 1000);
       stage("Saving this attempt…", false);
       await disk("audio", "put", key, clean);

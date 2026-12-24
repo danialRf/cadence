@@ -638,7 +638,7 @@ async function record() {
           channelCount: { ideal: 1 },
           autoGainControl: { ideal: false },
           echoCancellation: { ideal: false },
-          noiseSuppression: { ideal: !enrolling && micMode !== "studio" },
+          noiseSuppression: { ideal: !enrolling && micMode === "crowded" },
           ...(micChoice ? { deviceId: { exact: micChoice } } : {}),
         },
       })
@@ -800,25 +800,27 @@ function feedback() {
     const begin = endIndex;
     endIndex += seq.length;
     const phones = d.filter((a) => a.index >= begin && a.index < endIndex);
-    const bad = phones.find((a) => a.phone !== a.heard);
+    const bad = phones.find((a) => !a.uncertain && a.phone !== a.heard);
+    const unsure = phones.find(a => a.uncertain);
     segments.push(
       btn(
-        "phone:" + d.indexOf(bad || phones[0]),
+        "phone:" + d.indexOf(bad || unsure || phones[0]),
         esc(w),
-        bad ? "warn" : "good",
+        bad ? "warn" : unsure ? "unrated" : "good",
       ),
     );
   }
   const focus = course[lesson]?.id;
   const item =
-    d.find((a) => a.phone === focus && a.heard !== focus) ||
-    d.find((a) => a.phone && a.phone !== a.heard) ||
+    d.find((a) => !a.uncertain && a.phone === focus && a.heard !== focus) ||
+    d.find((a) => !a.uncertain && a.phone && a.phone !== a.heard) ||
+    d.find((a) => a.uncertain) ||
     d.find((a) => a.phone === focus) ||
     d.find((a) => a.phone);
   $("#feedback").innerHTML =
     '<div class="line"><strong>' +
-    result.score +
-    "% sound match</strong>" +
+    (result.total ? result.matches + " of " + result.total + " sounds confirmed" : result.score + "% sound match") +
+    "</strong>" +
     btn("about", icon("info") + "Scoring", "bare") +
     "</div>" +
     (segments.length > 1
@@ -831,7 +833,7 @@ function feedback() {
           "phone:" + i,
           sound(a.phone) ||
             "+" + esc(a.heard.includes("<") ? "?" : sound(a.heard)),
-          a.phone === a.heard ? "good" : "warn",
+          a.uncertain ? "unrated" : a.phone === a.heard ? "good" : "warn",
         ),
       )
       .join("") +
@@ -842,9 +844,22 @@ function feedback() {
       "<small>" + esc(result.quality) + " · Estimated sound match</small>",
     );
   selectPhone(d.indexOf(item));
+  if (result.total) {
+    const notes = [];
+    if (result.provisional)
+      notes.push("No score saved. The unclear sounds could change your result. Try again with the mic closer.");
+    else if (result.checked < result.total)
+      notes.push("Gray sounds were unclear. They’re not marked as mistakes. Progress shows the percentage confirmed.");
+    if (d.some(a=>a.linked))
+      notes.push("A consonant links two words here. One continuous sound counts once.");
+    if (focus && d.some(a=>a.phone===focus) && d.filter(a=>a.phone===focus).every(a=>a.heard===focus && !a.uncertain))
+      notes.unshift("Matched /"+sound(focus)+"/ throughout the sentence.");
+    if (notes.length)
+      $("#feedback").insertAdjacentHTML("beforeend",'<div class="retryCue">'+esc(notes.join(" "))+'</div>');
+  }
   if (d.some(a => a.secondary))
     $("#feedback").insertAdjacentHTML("beforeend", "<small>Both passes picked up a weak /l/. Treat this match as tentative.</small>");
-  if (focus && item.phone === focus && (item.phone !== item.heard || d.every(a => a.phone === a.heard))) {
+  if (!item.uncertain && focus && item.phone === focus && (!result.total || item.heard !== focus) && (item.phone !== item.heard || d.every(a => a.phone === a.heard))) {
     const matched = item.phone === item.heard;
     const [target, contrast] = pairs[focus];
     const advice = matched
@@ -902,7 +917,10 @@ function selectPhone(i) {
   document
     .querySelectorAll(".phones button")
     .forEach((el, j) => el.classList.toggle("picked", i === j));
-  $("#detail").textContent = !a.phone
+  $("#detail").textContent = a.uncertain && a.phone
+    ? "I couldn’t verify /" + sound(k) + "/ reliably. Listen back before changing it."
+    : a.linked || a.bridge ? "Linked /" + sound(k) + "/ · one continuous sound across both words."
+    : !a.phone
     ? "Possible extra sound /" + sound(a.heard) + "/"
     : !a.heard
       ? "No clear /" + sound(k) + "/ detected."
@@ -917,7 +935,7 @@ function selectPhone(i) {
               sound(a.heard) +
               "/");
   const idx = course.findIndex((l) => l.id === k);
-  if (idx >= 0 && a.phone !== a.heard && lesson !== idx)
+  if (!a.uncertain && idx >= 0 && a.phone !== a.heard && lesson !== idx)
     $("#detail").insertAdjacentHTML(
       "beforeend",
       btn(
@@ -926,7 +944,7 @@ function selectPhone(i) {
         "bare violet",
       ),
     );
-  if (tips[k]) {
+  if (!a.uncertain && tips[k]) {
     $("#coach").innerHTML = coach(k);
     icons();
   }
@@ -1406,7 +1424,7 @@ document.addEventListener("click", async (e) => {
     return start(-1, 0, [word() + " again", word()]);
   if (a === "about")
     popup(
-      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works</h3><p>A speech model identifies sounds in your recording. Sound match compares recognized sounds with the prompt. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
+      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works · v4</h3><p>A speech model identifies sounds in your recording. For sentences, progress shows confirmed sounds divided by expected sounds. Linked consonants can count as one. Gray sounds are unconfirmed and excluded from individual sound statistics. A possible substitution needs strong evidence on two passes. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
     );
   if (a === "custom") {
     popup(

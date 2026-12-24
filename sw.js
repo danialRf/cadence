@@ -1,4 +1,4 @@
-const version = "cadence-shell-recognition-3";
+const version = "cadence-shell-recognition-4";
 const files = [
   "/",
   "/app.js",
@@ -13,6 +13,7 @@ const files = [
   "/capture.js",
   "/local.js",
   "/brain.mjs",
+  "/sentence.mjs",
   "/speech.mjs",
   "/voice.mjs",
   "/speaker-aa",
