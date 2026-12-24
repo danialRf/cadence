@@ -232,6 +232,7 @@ async function decode(x, start = 0) {
     audio: new ort.Tensor("float32", y, [1, y.length]),
   });
   let heard = [],
+    lateral = null,
     prev = "";
   for (let i = 0; i < logits.data.length; i += 127) {
     const row = logits.data.subarray(i, i + 127),
@@ -245,7 +246,25 @@ async function decode(x, start = 0) {
     }
     const [h, v] = Object.entries(sums).sort((a, b) => b[1] - a[1])[0];
     const time = start / 16000 + (i / 127) * 0.02;
+    // A dark L can be the dominant nonblank through the vowel-to-stop
+    // transition without ever beating CTC blank. Collect it without using the prompt.
+    if (
+      !h &&
+      /^(OW|AO|UW|UH|IH|IY|AA|AE|EH|AH|AY|EY|AW|OY)$/.test(heard.at(-1)?.heard)
+    ) {
+      const mass = sums.L / total,
+        share = sums.L / Math.max(1e-10, total - v);
+      if (mass >= 0.035 && share > 0.7 && mass > (lateral?.confidence || 0))
+        lateral = { heard: "L", time, confidence: mass, secondary: true };
+    }
     if (h) {
+      if (
+        lateral &&
+        /^(D|T|K|P|B|G|F|V|S|Z|M|N)$/.test(h) &&
+        time - lateral.time <= 0.5
+      )
+        heard.push(lateral);
+      lateral = null;
       if (
         prev !== h &&
         !(heard.at(-1)?.heard === h && time - heard.at(-1).time < 0.075)
@@ -279,7 +298,11 @@ async function assess(x, options, mode) {
       let a = heard[i],
         b = second[j];
       if (a && b && a.heard === b.heard) {
-        consensus.push({ ...a, confidence: (a.confidence + b.confidence) / 2 });
+        consensus.push({
+          ...a,
+          secondary: !!(a.secondary || b.secondary),
+          confidence: (a.confidence + b.confidence) / 2,
+        });
         continue;
       }
       if (!a || !b) {
@@ -293,8 +316,8 @@ async function assess(x, options, mode) {
         uncertain: true,
       });
     }
-    heard = consensus;
-  }
+    heard = consensus.filter((a) => !(a.secondary && a.uncertain));
+  } else heard = heard.filter((a) => !a.secondary);
   let words = options.map(([w, s]) => [w, s[0]]);
   const phones = (w) => w.flatMap((a) => a[1].map((s) => s.replace(/\d$/, "")));
   let target = phones(words);
@@ -323,12 +346,26 @@ async function assess(x, options, mode) {
     ...(heard[j] || { heard: "", time: null, confidence: null }),
   }));
   const unstable = detail.filter(
-    (a) => a.uncertain || (a.confidence !== null && a.confidence < 0.45),
+    (a) =>
+      a.uncertain ||
+      (!a.secondary && a.confidence !== null && a.confidence < 0.45),
   );
   const extras = detail.filter((a) => !a.phone);
   const missing = detail.filter((a) => a.phone && !a.heard);
   const hits = detail.filter((a) => a.phone === a.heard && !a.uncertain);
+  // In isolation the model often transcribes a devoiced final /d/ as /t/.
+  // Do not turn that ambiguity into either a pass or a progress penalty.
+  const last = detail.at(-1);
+  const ending =
+    short &&
+    target.length >= 2 &&
+    !extras.length &&
+    last?.phone === "D" &&
+    last.heard === "T" &&
+    hits.length === target.length - 1 &&
+    detail.slice(0, -1).every((a) => a.confidence >= 0.45 && !a.uncertain);
   const unclear =
+    ending ||
     (short &&
       (unstable.some((a) => a.phone !== a.heard) ||
         unstable.length > 1 ||
@@ -343,6 +380,7 @@ async function assess(x, options, mode) {
     words,
     detail,
     unclear,
+    ending,
     quality: mode
       ? mode === "filtered"
         ? "Noise reduced"

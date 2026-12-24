@@ -771,6 +771,15 @@ function feedback() {
           a.confidence >= 0.45,
       )
       .map((a) => "/" + sound(a.phone) + "/");
+    if (result.ending) {
+      $("#feedback").innerHTML =
+        '<div class="retryCue"><b>Final sound unclear · No score saved</b><p>' +
+        esc("Matched " + stable.join(" ") + ". ") +
+        (word().toLowerCase() === "code" ? "“Code” sounded close to “coat”. " : "") +
+        "The model heard /t/, but a final /d/ can sound similar. Try linking the /d/ to the next vowel, then repeat the word alone.</p>" +
+        btn("linking", "Practice “" + esc(word()) + " again”", "outline") + "</div>";
+      return;
+    }
     const msg =
       result.reason ||
       (stable.length
@@ -803,8 +812,8 @@ function feedback() {
   const focus = course[lesson]?.id;
   const item =
     d.find((a) => a.phone === focus && a.heard !== focus) ||
-    d.find((a) => a.phone === focus) ||
     d.find((a) => a.phone && a.phone !== a.heard) ||
+    d.find((a) => a.phone === focus) ||
     d.find((a) => a.phone);
   $("#feedback").innerHTML =
     '<div class="line"><strong>' +
@@ -833,7 +842,9 @@ function feedback() {
       "<small>" + esc(result.quality) + " · Estimated sound match</small>",
     );
   selectPhone(d.indexOf(item));
-  if (focus && item.phone === focus) {
+  if (d.some(a => a.secondary))
+    $("#feedback").insertAdjacentHTML("beforeend", "<small>Both passes picked up a weak /l/. Treat this match as tentative.</small>");
+  if (focus && item.phone === focus && (item.phone !== item.heard || d.every(a => a.phone === a.heard))) {
     const matched = item.phone === item.heard;
     const [target, contrast] = pairs[focus];
     const advice = matched
@@ -1391,6 +1402,8 @@ document.addEventListener("click", async (e) => {
     page = 0;
     render();
   }
+  if (a === "linking" && result?.ending)
+    return start(-1, 0, [word() + " again", word()]);
   if (a === "about")
     popup(
       "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works</h3><p>A speech model identifies sounds in your recording. Sound match compares recognized sounds with the prompt. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",

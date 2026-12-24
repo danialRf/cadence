@@ -83,6 +83,13 @@ export async function prepare({ x, mode, signature, enroll }) {
     throw Error("Wait for Speak now and say the whole word.");
   if (x.reduce((n, v) => n + (Math.abs(v) > 0.995), 0) > 0.01 * x.length)
     throw Error("Input clipped. Move the mic farther away.");
+  // Raise weak input before the absolute VAD thresholds, without
+  // changing signal-to-noise ratio. Silence still fails the speech checks.
+  const peak = x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  if (peak >= 0.00025 && peak < 0.1) {
+    const gain = Math.min(80, 0.12 / peak);
+    x = x.map((v) => v * gain);
+  }
   const levels = Array.from({ length: Math.floor(x.length / 512) }, (_, i) =>
     rms(x.subarray(i * 512, i * 512 + 512)),
   );
