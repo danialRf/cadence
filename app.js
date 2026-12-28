@@ -22,8 +22,14 @@ let stats = {},
   timer,
   filter = "",
   page = 0;
-const titles = ["Practice", "Lessons", "Review", "Progress"],
-  symbols = ["audio-lines", "book-open", "layers", "chart-no-axes-column"];
+const titles = ["Practice", "Lessons", "Review", "Progress", "Talk"],
+  symbols = [
+    "audio-lines",
+    "book-open",
+    "layers",
+    "chart-no-axes-column",
+    "headphones",
+  ];
 const icon = (n) => '<i data-lucide="' + n + '"></i>',
   esc = (v) =>
     String(v)
@@ -42,7 +48,7 @@ const btn = (a, t, c = "", label = "") =>
   t +
   "</button>";
 const pad = (n) => String(n).padStart(2, "0"),
-  word = () => list[index],
+  word = () => (inScene() ? scenes[sceneId].lines[sceneLine()] : list[index]),
   url = (a, t = word()) => "/" + a + "?text=" + encodeURIComponent(t);
 const api = localApi;
 function notice(msg) {
@@ -85,9 +91,13 @@ function header() {
     '<div class="bar"><strong class="logo"><b>' +
     icon("audio-lines") +
     "</b>Cadence</strong><nav>" +
-    titles
-      .map((v, i) =>
-        btn("tab:" + i, icon(symbols[i]) + v, tab === i ? "active" : ""),
+    [0, 1, 4, 2, 3]
+      .map((i) =>
+        btn(
+          "tab:" + i,
+          icon(symbols[i]) + titles[i],
+          tab === i ? "active" : "",
+        ),
       )
       .join("") +
     '</nav><div class="user"><span title="Consecutive practice days">' +
@@ -106,15 +116,33 @@ function header() {
 }
 function stop() {
   replayTicket++;
+  const whole = $('[data-action="whole"].playing');
+  if (whole) {
+    if ($(".followAlong")) $(".followAlong").hidden = true;
+    whole.innerHTML =
+      icon("play") + "Play conversation · " + scenes[sceneId].duration + " sec";
+    document
+      .querySelectorAll(".transcript .now")
+      .forEach((e) => e.classList.remove("now"));
+    icons();
+  }
   if (replaySource) {
     replaySource.onended = null;
-    replaySource.stop();
+    try {
+      replaySource.stop();
+    } catch {}
     replaySource = null;
   }
   clearTimeout(echoTimer);
   const echo = document.querySelector('[data-action="echo"]');
   if (echo) echo.textContent = "Echo";
   if (lessonAudio) {
+    lessonAudio.onloadedmetadata =
+      lessonAudio.onpause =
+      lessonAudio.onplay =
+      lessonAudio.ontimeupdate =
+      lessonAudio.onended =
+        null;
     lessonAudio.pause();
     lessonAudio = null;
   }
@@ -130,16 +158,17 @@ function stop() {
     playing = null;
   }
   cancelAnimationFrame(raf);
-  document
-    .querySelectorAll(".playing")
-    .forEach((el) => el.classList.remove("playing"));
+  document.querySelectorAll(".playing").forEach((el) => {
+    el.classList.remove("playing");
+    el.removeAttribute("aria-pressed");
+  });
 }
 function render() {
   const pack = $("#install");
   if (pack) {
     document.querySelector("header").after(pack);
     pack.className = "ready";
-    pack.hidden = tab !== 0 && !task && !hasModel;
+    pack.hidden = tab !== 0 && !inScene() && !task && !hasModel;
   }
 
   stop();
@@ -150,6 +179,7 @@ function render() {
   if (tab === 1) lessons();
   if (tab === 2) review();
   if (tab === 3) progress();
+  if (tab === 4) showDialogue();
   icons();
 }
 function start(l, i = 0, items) {
@@ -196,6 +226,7 @@ function practice() {
     id = focusPhone || l?.id || "R";
   if ($("#install")) document.querySelector("header").after($("#install"));
   main.innerHTML = `<div class="heading"><div><h1>${l?.title || "My practice set"}</h1><div class="lesson-meta">${l ? "Lesson " + (lesson + 1) + " of " + course.length : "Personal practice"} · American English</div></div>${btn("custom", icon("plus") + 'Custom<span class="wide"> practice</span>', "outline")}</div>
+ ${l ? lessonPath(l) : ""}
  <div class="grid"><section class="card studio">
  <div class="line"><span class="tag">${icon("headphones")}${word().includes(" ") ? (/[.?!]$/.test(word()) ? "Sentence" : "Phrase") : "Word"} practice</span>${btn("bookmark", icon("bookmark"), "bare " + (saved ? "saved" : ""), saved ? "Remove from saved" : "Save to review")}</div>
  <div class="target"><div class="prompt ${word().length > 20 ? "sentence" : word().length > 9 ? "phrase" : ""}">${highlight(word(), l?.id)}</div><div id="ipa"></div></div>
@@ -254,7 +285,7 @@ async function loadPrompt(g) {
       .map(([w, s]) =>
         s
           .map((phone) =>
-            phone.replace(/[012]/g, "") === course[lesson]?.id
+            !inScene() && phone.replace(/[012]/g, "") === course[lesson]?.id
               ? "<strong style='color:var(--purple)'>" +
                 sound(phone) +
                 "</strong>"
@@ -264,7 +295,7 @@ async function loadPrompt(g) {
       )
       .join(" ") +
     "/";
-  if (lesson < 0 && !result) {
+  if (!inScene() && lesson < 0 && !result) {
     $("#coach").innerHTML = coach(words[0][1][0].replace(/[012]/g, ""));
     icons();
   }
@@ -526,8 +557,17 @@ function releaseMic(e) {
     (e.type === "pointerup" && e.timeStamp - held.start < 320)
   )
     return;
-  if (opening) pendingStop = true;
+  if (opening || (stream && !chunks.length)) pendingStop = true;
   else if (stream && !busy) record();
+  if (pendingStop && stream && !opening) {
+    pendingStop = false;
+    cleanup();
+    enrolling = false;
+    controls();
+    notice(
+      "No audio arrived before release. Tap Record and wait for Speak now.",
+    );
+  }
 }
 document.addEventListener("pointerup", releaseMic);
 document.addEventListener("pointercancel", releaseMic);
@@ -585,6 +625,11 @@ async function scoreTake(audio, rate) {
     enrolling = false;
     busy = false;
     render();
+    if (
+      result &&
+      $("#feedback")?.getBoundingClientRect().bottom > innerHeight - 30
+    )
+      $("#feedback").scrollIntoView({ block: "start" });
   }
 }
 async function record() {
@@ -627,6 +672,7 @@ async function record() {
   $("#controls").innerHTML = "<p>Opening microphone…</p>";
   try {
     ctx = new AudioContext();
+    const recordingContext = ctx;
     const ready = Promise.all([
       ctx.resume(),
       ctx.audioWorklet.addModule("./capture.js"),
@@ -643,11 +689,13 @@ async function record() {
         },
       })
       .then((mic) => {
-        if (failed) mic.getTracks().forEach((t) => t.stop());
+        if (failed || recordingContext !== ctx)
+          mic.getTracks().forEach((t) => t.stop());
         else stream = mic;
       });
     try {
       await Promise.all([ready, request]);
+      if (recordingContext !== ctx) return;
     } catch (error) {
       failed = true;
       throw error;
@@ -659,6 +707,19 @@ async function record() {
     captureSource.connect(processor);
     processor.connect(ctx.destination);
     const original = processor;
+    const openedMic = stream;
+    stream.getAudioTracks()[0].onended = () => {
+      if (stream === openedMic && !ending) {
+        press = null;
+        if (chunks.length && !busy) record();
+        else {
+          cleanup();
+          enrolling = false;
+          controls();
+          notice("The mic disconnected. Choose another input.");
+        }
+      }
+    };
     const receive = (a) => {
       if (!stream) return;
       if (!a?.length) return;
@@ -746,7 +807,15 @@ async function record() {
   } finally {
     opening = busy = false;
     controls();
-    if (stream && pendingStop) record();
+    if (stream && pendingStop) {
+      pendingStop = false;
+      cleanup();
+      enrolling = false;
+      controls();
+      notice(
+        "The mic was still opening. Tap Record, wait for Speak now, then tap Stop.",
+      );
+    }
   }
 }
 function cleanup() {
@@ -775,9 +844,12 @@ function feedback() {
       $("#feedback").innerHTML =
         '<div class="retryCue"><b>Final sound unclear · No score saved</b><p>' +
         esc("Matched " + stable.join(" ") + ". ") +
-        (word().toLowerCase() === "code" ? "“Code” sounded close to “coat”. " : "") +
+        (word().toLowerCase() === "code"
+          ? "“Code” sounded close to “coat”. "
+          : "") +
         "The model heard /t/, but a final /d/ can sound similar. Try linking the /d/ to the next vowel, then repeat the word alone.</p>" +
-        btn("linking", "Practice “" + esc(word()) + " again”", "outline") + "</div>";
+        btn("linking", "Practice “" + esc(word()) + " again”", "outline") +
+        "</div>";
       return;
     }
     const msg =
@@ -801,7 +873,7 @@ function feedback() {
     endIndex += seq.length;
     const phones = d.filter((a) => a.index >= begin && a.index < endIndex);
     const bad = phones.find((a) => !a.uncertain && a.phone !== a.heard);
-    const unsure = phones.find(a => a.uncertain);
+    const unsure = phones.find((a) => a.uncertain);
     segments.push(
       btn(
         "phone:" + d.indexOf(bad || unsure || phones[0]),
@@ -810,7 +882,7 @@ function feedback() {
       ),
     );
   }
-  const focus = course[lesson]?.id;
+  const focus = inScene() ? null : course[lesson]?.id;
   const item =
     d.find((a) => !a.uncertain && a.phone === focus && a.heard !== focus) ||
     d.find((a) => !a.uncertain && a.phone && a.phone !== a.heard) ||
@@ -819,7 +891,9 @@ function feedback() {
     d.find((a) => a.phone);
   $("#feedback").innerHTML =
     '<div class="line"><strong>' +
-    (result.total ? result.matches + " of " + result.total + " sounds confirmed" : result.score + "% sound match") +
+    (result.total
+      ? result.matches + " of " + result.total + " sounds confirmed"
+      : result.score + "% sound match") +
     "</strong>" +
     btn("about", icon("info") + "Scoring", "bare") +
     "</div>" +
@@ -846,22 +920,46 @@ function feedback() {
   selectPhone(d.indexOf(item));
   if (result.total) {
     const notes = [];
-    if (d.some(a=>a.guideConflict))
+    if (d.some((a) => a.guideConflict))
       notes.push("A gray sound also confused the model in a guide recording.");
     if (result.provisional)
-      notes.push("No score saved. Some sounds were unclear. Try again with the mic closer.");
+      notes.push(
+        "No score saved. Some sounds were unclear. Try again with the mic closer.",
+      );
     else if (result.checked < result.total)
-      notes.push("Gray sounds were unclear. They’re not marked as mistakes. Progress shows the percentage confirmed.");
-    if (d.some(a=>a.linked))
-      notes.push("A consonant links two words here. One continuous sound counts once.");
-    if (focus && d.some(a=>a.phone===focus) && d.filter(a=>a.phone===focus).every(a=>a.heard===focus && !a.uncertain))
-      notes.unshift("Matched /"+sound(focus)+"/ throughout the sentence.");
+      notes.push(
+        "Gray sounds were unclear. They’re not marked as mistakes. Progress shows the percentage confirmed.",
+      );
+    if (d.some((a) => a.linked))
+      notes.push(
+        "A consonant links two words here. One continuous sound counts once.",
+      );
+    if (
+      focus &&
+      d.some((a) => a.phone === focus) &&
+      d
+        .filter((a) => a.phone === focus)
+        .every((a) => a.heard === focus && !a.uncertain)
+    )
+      notes.unshift("Matched /" + sound(focus) + "/ throughout the sentence.");
     if (notes.length)
-      $("#feedback").insertAdjacentHTML("beforeend",'<div class="retryCue">'+esc(notes.join(" "))+'</div>');
+      $("#feedback").insertAdjacentHTML(
+        "beforeend",
+        '<div class="retryCue">' + esc(notes.join(" ")) + "</div>",
+      );
   }
-  if (d.some(a => a.secondary))
-    $("#feedback").insertAdjacentHTML("beforeend", "<small>Both passes picked up a weak /l/. Treat this match as tentative.</small>");
-  if (!item.uncertain && focus && item.phone === focus && (!result.total || item.heard !== focus) && (item.phone !== item.heard || d.every(a => a.phone === a.heard))) {
+  if (d.some((a) => a.secondary))
+    $("#feedback").insertAdjacentHTML(
+      "beforeend",
+      "<small>Both passes picked up a weak /l/. Treat this match as tentative.</small>",
+    );
+  if (
+    !item.uncertain &&
+    focus &&
+    item.phone === focus &&
+    (!result.total || item.heard !== focus) &&
+    (item.phone !== item.heard || d.every((a) => a.phone === a.heard))
+  ) {
     const matched = item.phone === item.heard;
     const [target, contrast] = pairs[focus];
     const advice = matched
@@ -920,24 +1018,31 @@ function selectPhone(i) {
     .querySelectorAll(".phones button")
     .forEach((el, j) => el.classList.toggle("picked", i === j));
   $("#detail").textContent = a.guideConflict
-    ? "The model also misread /"+sound(k)+"/ in a guide recording. No correction suggested."
+    ? "The model also misread /" +
+      sound(k) +
+      "/ in a guide recording. No correction suggested."
     : a.uncertain && a.phone
-    ? "I couldn’t verify /" + sound(k) + "/ reliably. Listen back before changing it."
-    : a.linked || a.bridge ? "Linked /" + sound(k) + "/ · one continuous sound across both words."
-    : !a.phone
-    ? "Possible extra sound /" + sound(a.heard) + "/"
-    : !a.heard
-      ? "No clear /" + sound(k) + "/ detected."
-      : a.heard.includes("*") || a.heard.includes("<")
-        ? "Unclear /" + sound(k) + "/. Try it slowly."
-        : (a.uncertain || a.confidence < 0.55 ? "Low confidence · " : "") +
-          (a.phone === a.heard
-            ? "Matched /" + sound(k) + "/"
-            : "Expected /" +
-              sound(k) +
-              "/ · Possible match /" +
-              sound(a.heard) +
-              "/");
+      ? "I couldn’t verify /" +
+        sound(k) +
+        "/ reliably. Listen back before changing it."
+      : a.linked || a.bridge
+        ? "Linked /" + sound(k) + "/ · one continuous sound across both words."
+        : !a.phone
+          ? "Possible extra sound /" + sound(a.heard) + "/"
+          : !a.heard
+            ? "No clear /" + sound(k) + "/ detected."
+            : a.heard.includes("*") || a.heard.includes("<")
+              ? "Unclear /" + sound(k) + "/. Try it slowly."
+              : (a.uncertain || a.confidence < 0.55
+                  ? "Low confidence · "
+                  : "") +
+                (a.phone === a.heard
+                  ? "Matched /" + sound(k) + "/"
+                  : "Expected /" +
+                    sound(k) +
+                    "/ · Possible match /" +
+                    sound(a.heard) +
+                    "/");
   const idx = course.findIndex((l) => l.id === k);
   if (!a.uncertain && idx >= 0 && a.phone !== a.heard && lesson !== idx)
     $("#detail").insertAdjacentHTML(
@@ -948,7 +1053,7 @@ function selectPhone(i) {
         "bare violet",
       ),
     );
-  if (!a.uncertain && tips[k]) {
+  if (!inScene() && !a.uncertain && tips[k]) {
     $("#coach").innerHTML = coach(k);
     icons();
   }
@@ -1091,6 +1196,7 @@ function review() {
       "Personal practice",
       btn("custom", icon("plus") + "Custom practice", "outline"),
     ) +
+    dailyBlock() +
     soundStats(true) +
     [weak(), prefs.saved]
       .map(
@@ -1222,6 +1328,7 @@ document.addEventListener("click", async (e) => {
     notice(stream ? "Stop recording first." : "Please wait…");
     return;
   }
+  if (dialogueAction(a, n, el)) return;
   if (a === "profiles") return profiles();
   if (a === "install") return hasModel ? profiles() : installPack();
   if (lessonAction(a, b, c, el)) return;
@@ -1259,7 +1366,8 @@ document.addEventListener("click", async (e) => {
       ticket = replayTicket;
     el.classList.add("playing");
     try {
-      replayContext ??= new AudioContext();
+      if (!replayContext || replayContext.state === "closed")
+        replayContext = new AudioContext();
       await replayContext.resume();
       if (ticket !== replayTicket) return;
       const buf = replayContext.createBuffer(1, samples.length, 16000);
@@ -1279,6 +1387,12 @@ document.addEventListener("click", async (e) => {
         }
       };
       node.start();
+      el.setAttribute("aria-pressed", "true");
+      const finish = node.onended;
+      node.onended = () => {
+        el.removeAttribute("aria-pressed");
+        finish();
+      };
     } catch (error) {
       if (ticket === replayTicket) {
         el.classList.remove("playing");
@@ -1343,8 +1457,18 @@ document.addEventListener("click", async (e) => {
     return start(-1, 0, pair);
   }
   if (a === "tab") {
+    if (n === 4 && tab !== 4) {
+      savedPractice = result;
+      result = null;
+    }
+    if (tab === 4 && n !== 4) {
+      result = savedPractice;
+      savedPractice = null;
+    }
+    if (n === 4 || tab === 4) scenePage = "library";
     tab = n;
     page = 0;
+    scrollTo(0, 0);
     render();
     return;
   }
@@ -1366,7 +1490,14 @@ document.addEventListener("click", async (e) => {
           : lesson >= 0 && lesson < course.length - 1
             ? btn("advance", "Next lesson", "primary")
             : btn("library", "View lessons", "primary")) +
-        btn("resume:0", "Repeat set", "outline"),
+        btn("resume:0", "Repeat set", "outline") +
+        (lesson >= 0
+          ? btn(
+              course[lesson].id in sceneForSound ? "preview:" + sceneForSound[course[lesson].id] : "tab:4",
+              "Practice in a conversation",
+              "bare violet",
+            )
+          : ""),
     );
   }
   if (["advance", "resume", "library"].includes(a)) {
@@ -1428,7 +1559,7 @@ document.addEventListener("click", async (e) => {
     return start(-1, 0, [word() + " again", word()]);
   if (a === "about")
     popup(
-      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works · v6</h3><p>A speech model identifies sounds in your recording. For sentences, progress shows confirmed sounds divided by expected sounds. Linked consonants can count as one. Gray sounds are unconfirmed and excluded from individual sound statistics. A possible substitution needs strong evidence on two passes. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
+      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works · v7</h3><p>A speech model identifies sounds in your recording. For sentences, progress shows confirmed sounds divided by expected sounds. Linked consonants can count as one. Gray sounds are unconfirmed and excluded from individual sound statistics. A possible substitution needs strong evidence on two passes. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
     );
   if (a === "custom") {
     popup(
@@ -1462,7 +1593,7 @@ document.onkeydown = (e) => {
       keyboardNavigation &&
       e.target.matches("button") &&
       !stream) ||
-    tab ||
+    (tab && !inScene()) ||
     busy ||
     e.repeat
   )
@@ -1476,7 +1607,17 @@ document.onkeydown = (e) => {
       '[data-action="' + (e.code === "ArrowLeft" ? "prev" : "next") + '"]',
     ).click();
 };
-window.onpagehide = cleanup;
+window.addEventListener("pagehide", () => {
+  press = null;
+  stop();
+  if (stream || opening) {
+    cleanup();
+    busy = opening = ending = enrolling = pendingStop = false;
+  }
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && !busy) render();
+});
 sync().then(() => {
   if (prefs.position) [lesson, index, list] = prefs.position;
   else list = course[0].items;

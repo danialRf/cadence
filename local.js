@@ -90,7 +90,7 @@ function updateInstall(msg) {
   el.textContent =
     msg ||
     (hasModel && ready
-      ? "Offline ready · Profiles · v6"
+      ? "Offline ready · Profiles · v7"
       : hasModel
         ? "Saving lessons…"
         : "Install HuBERT · 122 MB");
@@ -185,6 +185,8 @@ function lookup(t) {
       throw Error("Unknown word “" + w + "”. Try another spelling.");
     const phrase = ws.join(" ");
     if (
+      (w === "excuse" && phrase.startsWith("excuse me ")) ||
+      (w === "perfect" && phrase.startsWith("perfect see ")) ||
       (w === "live" &&
         [
           "they live together near the lake",
@@ -194,7 +196,7 @@ function lookup(t) {
     )
       return [w, [dictionary[w][1]]];
     const variants =
-      "the a to and was are for your our can with either often family different every camera orange again because tomorrow on has yours them him just"
+      "the a to and was are for your our can with either often family different every camera orange again because tomorrow on has yours them him just will we'll we're actually report monday saturday new address forget as does"
         .split(" ")
         .includes(w)
         ? dictionary[w]
@@ -335,6 +337,9 @@ async function playback(src, rate, el) {
 }
 const courseKeys = new Map(
   course.flatMap((l, i) => l.items.map((t, j) => [t, i + "-" + j])),
+);
+scenes.forEach((s, i) =>
+  s.lines.forEach((line, j) => courseKeys.set(line, 100 + i + "-" + j)),
 );
 function localBest(t) {
   return Math.max(-1, ...attempts(t).map((r) => r[3]));

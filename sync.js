@@ -77,7 +77,7 @@ function cloudSync() {
         if (changed) {
           await persist();
           await sync();
-          if (!stream && !busy && !modal.open && tab) render();
+          if (!stream && !busy && !modal.open && tab && !inScene() && !lessonAudio) render();
         }
         accountStatus(
           snap.metadata.hasPendingWrites || Object.keys(pending).length

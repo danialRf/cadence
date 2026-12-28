@@ -1,7 +1,9 @@
-const version = "cadence-shell-recognition-6";
+const version = "cadence-shell-recognition-7";
 const files = [
   "/",
   "/app.js",
+  "/dialogs.js",
+  "/dialogue.js",
   "/cloud.js",
   "/config.js",
   "/sync.js",

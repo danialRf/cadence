@@ -379,6 +379,7 @@ function listenCheck(k) {
   modal.querySelector('[data-action^="example:"]').click();
 }
 function modelRow() {
+  if (scenes.some((s) => s.lines.includes(word()))) return '<small class="voiceLabel">Conversation voice</small>';
   if (!Object.hasOwn(bank, word()))
     return '<small class="voiceLabel">Device voice · Custom prompt</small>';
   return (
