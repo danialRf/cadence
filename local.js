@@ -70,8 +70,8 @@ const cached = (async () => {
     await navigator.serviceWorker.ready;
     ready = true;
     hasModel = !!(await (
-      await caches.open("cadence-chunks-v2")
-    ).match("/weights-v1"));
+      await caches.open("cadence-hubert-v6")
+    ).match("/hubert-v6"));
     updateInstall();
     if (hasModel) prepareModel();
   } catch {
@@ -90,10 +90,10 @@ function updateInstall(msg) {
   el.textContent =
     msg ||
     (hasModel && ready
-      ? "Offline ready · Profiles · v5"
+      ? "Offline ready · Profiles · v6"
       : hasModel
         ? "Saving lessons…"
-        : "Install local speech model");
+        : "Install HuBERT · 122 MB");
 }
 let warming, cancelAnalysis;
 function prepareModel() {
@@ -351,14 +351,14 @@ async function profiles() {
           '</h2><p>Lessons, recordings and history stay in this browser. Profiles share this device and have no password. Clearing site data removes local progress.</p><div class="chips">' +
           names.map((p, i) => btn("switch:" + i, esc(p), "pill")).join("") +
           '</div><form id="newuser"><input required maxlength="28" placeholder="New profile name"><button class="outline">Create profile</button></form><p>Progress stays on this device.</p>') +
-      "<hr><h3>Offline setup</h3><p>Install from your browser menu using Add to Home Screen. Open the installed app and install the bundled speech model. Lessons include two Kokoro AI voices. Custom prompts use a local US English system voice. " +
+      "<hr><h3>Offline setup</h3><p>Install from your browser menu using Add to Home Screen. Open the installed app and install HuBERT once on this device. Lessons include two Kokoro AI voices. Custom prompts use a local US English system voice. " +
       (localVoice()
         ? "Voice available."
         : "No compatible local voice detected.") +
       "</p>" +
       btn(
         "download",
-        hasModel ? "Check speech engine" : "Download · 317 MB",
+        hasModel ? "Check speech engine" : "Download · 122 MB",
         "outline",
       ) +
       '<p id="syncstate" role="status"></p>',

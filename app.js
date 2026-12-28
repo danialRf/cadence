@@ -314,7 +314,7 @@ function controls() {
     const hint = document.createElement("small");
     hint.textContent = task
       ? "Keep Cadence open until setup finishes."
-      : "One-time setup / 317 MB included";
+      : "One-time download. Works offline after installation.";
     $("#controls").append(hint);
     return;
   }
@@ -1428,7 +1428,7 @@ document.addEventListener("click", async (e) => {
     return start(-1, 0, [word() + " again", word()]);
   if (a === "about")
     popup(
-      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works · v5</h3><p>A speech model identifies sounds in your recording. For sentences, progress shows confirmed sounds divided by expected sounds. Linked consonants can count as one. Gray sounds are unconfirmed and excluded from individual sound statistics. A possible substitution needs strong evidence on two passes. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
+      "<h2>Local profile</h2><p>Signed-in profiles sync lesson scores and dates. Recordings, custom practice, sound details and bookmarks stay in this browser. Delete individual recordings in Progress.</p><h3>How scoring works · v6</h3><p>A speech model identifies sounds in your recording. For sentences, progress shows confirmed sounds divided by expected sounds. Linked consonants can count as one. Gray sounds are unconfirmed and excluded from individual sound statistics. A possible substitution needs strong evidence on two passes. Unclear recordings can be retried without saving a score. Stress, rhythm and pitch are reported separately. Stress estimates use vowel energy, pitch and approximate duration. The synthesized voice demonstrates one possible speaking style. A best match of 85% earns mastery. Review uses the latest attempt.</p><p>Scores are practice signals. Noise, regional variants and natural reductions can affect them. The guide illustrates a general mouth position. Listen back to verify feedback.</p>",
     );
   if (a === "custom") {
     popup(

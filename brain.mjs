@@ -3,12 +3,12 @@ import { prepare } from "./voice.mjs";
 import { isolate } from "./speech.mjs";
 import * as ort from "./ort.wasm.min.mjs";
 ort.env.wasm.numThreads = 1;
-const key = "/weights-v1",
-  size = 317184449;
+const key = "/hubert-v6",
+  size = 121921968;
 let session, labels, conflicts;
 async function init(cachedOnly) {
   if (session) return;
-  const cache = await caches.open("cadence-chunks-v2"),
+  const cache = await caches.open("cadence-hubert-v6"),
     chunk = 4 * 1024 * 1024;
   let r = await cache.match(key),
     bytes;
@@ -17,7 +17,7 @@ async function init(cachedOnly) {
     bytes = new Uint8Array(size);
     let n = 0;
     for (let i = 0; i < size; i += 16000000) {
-      const response = await fetch("./weights-" + i, { cache: "no-store" });
+      const response = await fetch("./hubert6-" + i, { cache: "no-store" });
       if (!response.ok)
         throw Error("Missing local model part. Check your installation.");
       const block = new Uint8Array(await response.arrayBuffer());
@@ -34,7 +34,7 @@ async function init(cachedOnly) {
         new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
         (v) => v.toString(16).padStart(2, "0"),
       ).join("") !==
-        "ca77c146b9cb568ae173d327ef3cf72e7f09a147ab829d572f8eba2ad28b2508"
+        "87d0debefeef6ebbc2b5e5bcdafeeebf171714c424abe517c66cedac198eba06"
     )
       throw Error("Incomplete model. Download again.");
     for (let i = 0; i < size; i += chunk) {
@@ -43,7 +43,6 @@ async function init(cachedOnly) {
       });
       await cache.put(key + "-" + i, new Response(bytes.slice(i, i + chunk)));
     }
-    await cache.put(key, new Response("complete"));
   } else {
     bytes = new Uint8Array(size);
     for (let i = 0; i < size; i += chunk) {
@@ -63,14 +62,17 @@ async function init(cachedOnly) {
   postMessage({ status: "Starting local speech engine…" });
   const vocab = await (await fetch("./vocab.json")).json();
   conflicts = new Set(await (await fetch("./guide-confusions.json")).json());
-  labels = Array(127).fill("");
+  labels = Array(43).fill("");
   for (let [k, i] of Object.entries(vocab))
-    if (i >= 1 && i <= 122 && i !== 4 && i !== 5)
-      labels[i] = k.replace(/[012]$/, "");
-  session = await ort.InferenceSession.create(bytes, {
+    if (i >= 0 && i < 39) labels[i] = k.replace(/[012]$/, "");
+  const loaded = await ort.InferenceSession.create(bytes, {
     executionProviders: ["wasm"],
     enableCpuMemArena: false,
   });
+  if (!r) await cache.put(key, new Response("complete"));
+  session = loaded;
+  // A failed download or session creation never retires the prior installation.
+  await caches.delete("cadence-chunks-v2").catch(() => {});
 }
 function align(expected, heard) {
   let row = Array.from({ length: heard.length + 1 }, (_, j) => [
@@ -231,27 +233,30 @@ function prosody(x, words, detail) {
   return p;
 }
 async function decode(x, start = 0) {
-  const y = x.slice(),
+  const center = mean(x);
+  const y = x.map((v) => v - center),
     sd = Math.sqrt(y.reduce((a, v) => a + v * v, 0) / y.length);
   for (let i = 0; i < y.length; i++) y[i] /= sd + 1e-7;
   const { logits } = await session.run({
-    audio: new ort.Tensor("float32", y, [1, y.length]),
+    input_values: new ort.Tensor("float32", y, [1, y.length]),
   });
+  if (logits.dims.at(-1) !== labels.length)
+    throw Error("Incompatible speech model.");
   let heard = [],
     lateral = null,
     prev = "";
-  for (let i = 0; i < logits.data.length; i += 127) {
-    const row = logits.data.subarray(i, i + 127),
+  for (let i = 0; i < logits.data.length; i += labels.length) {
+    const row = logits.data.subarray(i, i + labels.length),
       max = Math.max(...row),
       sums = {};
     let total = 0;
-    for (let j = 0; j < 127; j++) {
+    for (let j = 0; j < labels.length; j++) {
       let v = Math.exp(row[j] - max);
       total += v;
       sums[labels[j]] = (sums[labels[j]] || 0) + v;
     }
     const [h, v] = Object.entries(sums).sort((a, b) => b[1] - a[1])[0];
-    const time = start / 16000 + (i / 127) * 0.02;
+    const time = start / 16000 + (i / labels.length) * 0.02;
     // A dark L can be the dominant nonblank through the vowel-to-stop
     // transition without ever beating CTC blank. Collect it without using the prompt.
     if (
@@ -379,9 +384,9 @@ async function assess(x, options, mode) {
     let second;
     if (
       audio.length <= 96000 &&
-      !detail.some((a) => !a.phone) &&
+      detail.filter((a) => !a.phone).length <= 1 &&
       detail.some(
-        (a) => a.phone !== a.heard && a.confidence >= 0.85 && a.support <= 0.05,
+        (a) => a.phone !== a.heard && a.confidence >= 0.55 && a.support <= 0.1,
       )
     ) {
       postMessage({ status: "Checking connected speech…" });

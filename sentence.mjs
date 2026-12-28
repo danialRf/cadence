@@ -44,8 +44,8 @@ export function sentence(words, detail, second, conflicts = new Set()) {
       a.uncertain =
         !b ||
         b.heard !== a.heard ||
-        Math.min(a.confidence, b.confidence) < 0.85 ||
-        Math.max(a.support || 0, b.support || 0) > 0.05;
+        Math.min(a.confidence, b.confidence) < 0.55 ||
+        Math.max(a.support || 0, b.support || 0) > 0.1;
   }
   // Guide conflicts only suppress unreliable corrections. Never change what
   // was decoded or give credit for a mismatch.

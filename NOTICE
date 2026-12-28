@@ -1,14 +1,10 @@
-English phoneme recogniser for pronunciation scoring (int8 ONNX)
-
-This is a modified version of nrshoudi/speech_ocean_wav2vec_mdd
-(https://huggingface.co/nrshoudi/speech_ocean_wav2vec_mdd, commit
-8b4e2c140f773d6dec403d8db1d2b3ca67203c3c), licensed under the Apache License,
-Version 2.0, which was itself fine-tuned from facebook/wav2vec2-large-xlsr-53
-(Apache License, Version 2.0).
-
-Changes made: the model was exported from PyTorch to ONNX (opset 17) and its
-weights were quantised to 8-bit integers with ONNX Runtime's dynamic
-quantisation. The weights were not retrained. See convert.py for the exact steps.
+Cadence v6 uses HuBERT phoneme CTC, Apache License 2.0 (LICENSE).
+Original authors: Meta (facebook/hubert-base-ls960), Peacockery
+(https://huggingface.co/Peacockery/hubert-base-phoneme-en), ron-jo
+(https://huggingface.co/ron-jo/hubert-base-phoneme-en-onnx,
+revision f3bb2cd6e990ec859a9a2f7bb5e29d083893dd41).
+The int8 ONNX export is split into parts without modifying weights.
+Reassembled SHA-256: 87d0debefeef6ebbc2b5e5bcdafeeebf171714c424abe517c66cedac198eba06
 
 American English lesson speech generated locally with Kokoro-82M v1.0, voices af_heart and am_michael, from hexgrad/Kokoro-82M (Apache 2.0), ONNX version by onnx-community. Pronunciation lexicon from Misaki. Spoken instructions written for Cadence.
 
