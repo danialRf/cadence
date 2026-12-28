@@ -298,12 +298,33 @@ let chosenVoice = localStorage.cadenceVoice === "m" ? "m" : "f",
   quizTarget,
   lessonAudio,
   clipUrls = {};
-const voicePack = fetch("./voices.bin")
+let voicesReady = false;
+function fetchVoices() {
+  return fetch("./voices.bin")
   .then((r) => {
     if (!r.ok) throw Error();
     return r.blob();
   })
+  .then((pack) => {
+    voicesReady = true;
+    return pack;
+  })
   .catch(() => null);
+}
+let voicePack = fetchVoices();
+function prepareConversation(button) {
+  if (voicesReady) return;
+  const label = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Loading conversation audio…";
+  voicePack.then((pack) => {
+    if (!button.isConnected) return;
+    button.disabled = false;
+    button.innerHTML = pack ? label : "Retry audio download";
+    if (!pack) button.dataset.action = "retryVoices";
+    icons();
+  });
+}
 let echoTimer;
 async function clip(text, rate, button, echo = false) {
   const was = button.classList.contains("playing");

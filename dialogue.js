@@ -153,6 +153,7 @@ function showDialogue() {
       "</div>" +
       transcript +
       "</div>";
+    prepareConversation(main.querySelector('[data-action="whole"]'));
     return;
   }
   if (scenePage === "summary") {
@@ -336,6 +337,13 @@ async function wholeScene(el) {
   }
 }
 function dialogueAction(a, n, el) {
+  if (a === "retryVoices") {
+    voicePack = fetchVoices();
+    el.dataset.action = "whole";
+    el.innerHTML = icon("play") + "Play conversation · " + scenes[sceneId].duration + " sec";
+    prepareConversation(el);
+    return true;
+  }
   if (a === "continueScene" && sceneSaved()) {
     const [id, r, k] = prefs.dialoguePos;
     showScene(id, "speak", r, k, true);
